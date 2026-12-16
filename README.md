@@ -1,58 +1,250 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Katalog Peralatan Kantor
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Aplikasi katalog peralatan kantor berbasis **Laravel** dan **MySQL/MariaDB**,
+dibuat untuk tes seleksi programmer Laravel. Aplikasi ini menyediakan login
+dengan dua peran (admin dan viewer), pengelolaan data peralatan (CRUD), serta
+endpoint REST API JSON yang dipakai halaman daftar untuk memuat data.
 
-## About Laravel
+## Fitur
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+| Ketentuan tes | Implementasi |
+| --- | --- |
+| Login dua peran | Admin dapat menambah, melihat, mengubah, menghapus; viewer hanya melihat |
+| Otorisasi di backend | `EquipmentPolicy` + `Gate::authorize()` di setiap aksi controller, bukan hanya menyembunyikan tombol |
+| Data peralatan | Kode unik, nama, kategori, status aktif/nonaktif |
+| Kategori dari seeder | `CategorySeeder` (Elektronik, Furnitur, Alat Tulis, Peralatan Dapur Kantor) |
+| Halaman daftar, form tambah, form ubah | Blade + Tailwind CSS (CDN), responsif untuk desktop dan ponsel |
+| Validasi backend | `EquipmentRequest` (Form Request); kode duplikat ditolak; update tanpa mengganti kode tetap berhasil (`Rule::unique()->ignore()`) |
+| REST API JSON | `GET /api/equipment`, hanya untuk pengguna terautentikasi; tanpa login ditolak HTTP 401 |
+| Daftar memuat data via API | Halaman daftar mengambil data dengan `fetch()` ke endpoint API di atas |
+| Pengalaman pengguna | Pesan validasi, pesan sukses, tampilan data kosong, pesan gagal memuat + tombol coba lagi, konfirmasi sebelum menghapus |
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+Fitur yang sengaja **tidak** dibuat sesuai ketentuan: registrasi, lupa
+password, pencarian, filter, integrasi API eksternal, dan modul tambahan.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Teknologi
 
-## Learning Laravel
+- PHP 8.3 atau lebih baru (dikembangkan dan diuji dengan PHP 8.4)
+- Laravel 13
+- MySQL 8 / MariaDB 10.4+ (database utama)
+- Blade + Tailwind CSS via CDN (tidak perlu build npm)
+- PHPUnit (tes otomatis, memakai SQLite in-memory)
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## Prasyarat
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+Pastikan sudah terpasang di komputer Anda:
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+1. **PHP >= 8.3** beserta ekstensi umum Laravel (`pdo_mysql`, `mbstring`,
+   `xml`, `curl`, `zip`, `bcmath`, `intl`). Cek dengan `php -v`.
+2. **Composer** versi 2. Cek dengan `composer --version`.
+3. **MySQL** atau **MariaDB** yang berjalan di lokal (misalnya lewat
+   XAMPP/Laragon/Docker/instalasi native), beserta akses untuk membuat
+   database.
 
-## Agentic Development
+## Instalasi
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+### 1. Clone repository dan masuk ke folder proyek
 
 ```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+git clone <url-repository> tes-laravel-ddms
+cd tes-laravel-ddms
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+### 2. Install dependensi PHP
 
-## Contributing
+```bash
+composer install
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+### 3. Salin file konfigurasi environment
 
-## Code of Conduct
+```bash
+cp .env.example .env
+php artisan key:generate
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Di Windows (PowerShell/CMD) gunakan `copy .env.example .env`.
 
-## Security Vulnerabilities
+### 4. Siapkan database MySQL/MariaDB
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+Buat database kosong, contoh lewat MySQL client:
 
-## License
+```sql
+CREATE DATABASE katalog_peralatan;
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Lalu sesuaikan nilai berikut di file `.env` dengan konfigurasi database Anda:
+
+```dotenv
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=katalog_peralatan
+DB_USERNAME=root
+DB_PASSWORD=
+```
+
+Isi `DB_PASSWORD` bila user database Anda memakai password.
+
+### 5. Jalankan migration dan seeder
+
+```bash
+php artisan migrate --seed
+```
+
+Perintah ini membuat tabel (`users`, `categories`, `equipment`, dan tabel
+bawaan Laravel) lalu mengisi:
+
+- 4 kategori peralatan,
+- akun uji admin dan viewer,
+- 8 data peralatan contoh.
+
+Untuk mengulang dari awal (menghapus semua data lalu seed ulang):
+
+```bash
+php artisan migrate:fresh --seed
+```
+
+### 6. Jalankan aplikasi
+
+```bash
+php artisan serve
+```
+
+Buka <http://localhost:8000> di browser. Anda akan diarahkan ke halaman
+login, lalu ke daftar peralatan setelah masuk.
+
+> Tidak ada langkah build frontend: tampilan memakai Tailwind CSS dari CDN,
+> jadi `npm install` tidak diperlukan. Koneksi internet diperlukan agar
+> file CSS dari CDN termuat.
+
+## Akun Uji
+
+Akun berikut dibuat oleh seeder khusus untuk keperluan penilaian:
+
+| Peran | Email | Password | Hak akses |
+| --- | --- | --- | --- |
+| Admin | `admin@example.com` | `password` | Melihat, menambah, mengubah, menghapus peralatan |
+| Viewer | `viewer@example.com` | `password` | Hanya melihat daftar peralatan |
+
+## Mencoba REST API
+
+Endpoint daftar peralatan:
+
+```http
+GET /api/equipment
+Accept: application/json
+```
+
+- Autentikasi memakai **session login web** yang sama (cookie session).
+- Request **tanpa login** ditolak dengan **HTTP 401** dan body JSON
+  `{"message":"Unauthenticated."}`.
+- Request dengan session login (admin maupun viewer) mengembalikan JSON:
+
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "code": "ELK-001",
+      "name": "Laptop Lenovo ThinkPad",
+      "category": "Elektronik",
+      "category_id": 1,
+      "status": "aktif"
+    }
+  ]
+}
+```
+
+Cara mencobanya:
+
+1. **Lewat browser** — login dulu di <http://localhost:8000/login>, lalu buka
+   <http://localhost:8000/api/equipment> di tab yang sama. JSON akan tampil
+   karena cookie session ikut terkirim.
+2. **Tanpa login (membuktikan 401):**
+
+   ```bash
+   curl -i -H "Accept: application/json" http://localhost:8000/api/equipment
+   ```
+
+3. **Dengan cookie session lewat curl** — ambil cookie dari browser setelah
+   login (DevTools → Application → Cookies), lalu:
+
+   ```bash
+   curl -H "Accept: application/json" \
+        -b "laravel_session=<nilai-cookie-session>" \
+        http://localhost:8000/api/equipment
+   ```
+
+Halaman daftar peralatan (`/equipment`) memuat datanya melalui request HTTP
+`fetch()` ke endpoint ini, lengkap dengan status memuat, data kosong, dan
+gagal memuat.
+
+## Menjalankan Tes Otomatis
+
+```bash
+php artisan test
+```
+
+Tes memakai SQLite in-memory (diatur di `phpunit.xml`), jadi tidak
+mengganggu database MySQL Anda dan tidak butuh konfigurasi tambahan.
+
+Tiga tes wajib sesuai ketentuan ada di `tests/Feature/EquipmentTest.php`:
+
+1. `test_viewer_tidak_dapat_mengubah_data_melalui_backend` — viewer ditolak
+   (HTTP 403) saat mencoba menambah, membuka form tambah/ubah, mengubah, dan
+   menghapus data lewat request langsung ke backend.
+2. `test_penambahan_dengan_kode_duplikat_ditolak` — menambah peralatan
+   dengan kode yang sudah dipakai ditolak validasi.
+3. `test_perubahan_tanpa_mengganti_kode_berhasil_disimpan` — mengubah data
+   tanpa mengganti kode berhasil tersimpan.
+
+Tes pendukung lain: CRUD admin, validasi input kosong, update ke kode milik
+peralatan lain ditolak, redirect login, API menolak tanpa login (401), API
+mengembalikan JSON untuk pengguna login, serta login/logout.
+
+## Struktur Proyek (bagian penting)
+
+```
+app/
+├── Http/
+│   ├── Controllers/
+│   │   ├── Auth/LoginController.php      # login & logout
+│   │   ├── EquipmentController.php       # CRUD peralatan (web)
+│   │   └── Api/EquipmentController.php   # endpoint JSON daftar peralatan
+│   ├── Middleware/
+│   │   └── EnsureApiAuthenticated.php    # API tanpa login -> HTTP 401
+│   └── Requests/
+│       └── EquipmentRequest.php          # validasi backend (kode unik, dll.)
+├── Models/
+│   ├── Category.php                      # hasMany Equipment
+│   ├── Equipment.php                     # belongsTo Category
+│   └── User.php                          # peran admin/viewer
+└── Policies/
+    └── EquipmentPolicy.php               # otorisasi backend per peran
+
+database/
+├── migrations/                           # users(+role), categories, equipment
+├── factories/                            # factory untuk tes
+└── seeders/                              # kategori, akun uji, peralatan contoh
+
+resources/views/
+├── layouts/app.blade.php                 # layout utama + header + flash message
+├── auth/login.blade.php                  # halaman login
+└── equipment/
+    ├── index.blade.php                   # daftar (fetch ke API)
+    ├── create.blade.php                  # form tambah
+    ├── edit.blade.php                    # form ubah
+    └── _form.blade.php                   # partial form bersama
+
+routes/web.php                            # route web + endpoint /api/equipment
+tests/Feature/                            # tes otomatis (PHPUnit)
+```
+
+## Catatan
+
+- File `.env` tidak ikut ter-commit; gunakan `.env.example` sebagai acuan.
+- Password akun uji di atas hanya untuk penilaian lokal, bukan untuk
+  produksi.
+- Aplikasi cukup dijalankan di komputer lokal dengan `php artisan serve`;
+  tidak memerlukan hosting.
