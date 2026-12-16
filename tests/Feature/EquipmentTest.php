@@ -175,6 +175,21 @@ class EquipmentTest extends TestCase
         $this->get(route('equipment.index'))->assertRedirect(route('login'));
     }
 
+    public function test_admin_dapat_membuka_form_tambah_dan_ubah(): void
+    {
+        $equipment = Equipment::factory()->create(['category_id' => $this->category->id]);
+
+        $this->actingAs($this->admin)
+            ->get(route('equipment.create'))
+            ->assertOk()
+            ->assertSee($this->category->name);
+
+        $this->actingAs($this->admin)
+            ->get(route('equipment.edit', $equipment))
+            ->assertOk()
+            ->assertSee($equipment->code);
+    }
+
     public function test_viewer_dapat_melihat_daftar_peralatan(): void
     {
         $this->actingAs($this->viewer)

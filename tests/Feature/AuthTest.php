@@ -10,6 +10,11 @@ class AuthTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_halaman_login_dapat_dibuka(): void
+    {
+        $this->get(route('login'))->assertOk();
+    }
+
     public function test_admin_dapat_login_dan_logout(): void
     {
         $admin = User::factory()->admin()->create([
