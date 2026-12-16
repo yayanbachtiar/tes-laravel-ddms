@@ -25,3 +25,8 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# Berkas pengumpulan tes (diunggah terpisah ke Google Drive)
+/catatan-pengerjaan.pdf
+/catatan-pengerjaan.md
+/buat-catatan-pdf.py
