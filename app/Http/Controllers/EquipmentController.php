@@ -19,7 +19,9 @@ class EquipmentController extends Controller
     {
         Gate::authorize('viewAny', Equipment::class);
 
-        return view('equipment.index');
+        return view('equipment.index', [
+            'categories' => Category::orderBy('name')->get(),
+        ]);
     }
 
     public function create(): View

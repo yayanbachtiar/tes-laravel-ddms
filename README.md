@@ -16,11 +16,12 @@ endpoint REST API JSON yang dipakai halaman daftar untuk memuat data.
 | Halaman daftar, form tambah, form ubah | Blade + Tailwind CSS (CDN), responsif untuk desktop dan ponsel |
 | Validasi backend | `EquipmentRequest` (Form Request); kode duplikat ditolak; update tanpa mengganti kode tetap berhasil (`Rule::unique()->ignore()`) |
 | REST API JSON | `GET /api/equipment`, hanya untuk pengguna terautentikasi; tanpa login ditolak HTTP 401 |
-| Daftar memuat data via API | Halaman daftar mengambil data dengan `fetch()` ke endpoint API di atas |
+| Daftar memuat data via API | Halaman daftar mengambil data dengan `fetch()` (AJAX) ke endpoint API di atas |
+| Pencarian, filter, pagination | Pencarian kode/nama, filter kategori & status, pagination 8 baris per halaman — semuanya via AJAX tanpa reload halaman |
 | Pengalaman pengguna | Pesan validasi, pesan sukses, tampilan data kosong, pesan gagal memuat + tombol coba lagi, konfirmasi sebelum menghapus |
 
 Fitur yang sengaja **tidak** dibuat sesuai ketentuan: registrasi, lupa
-password, pencarian, filter, integrasi API eksternal, dan modul tambahan.
+password, integrasi API eksternal, dan modul tambahan.
 
 ## Teknologi
 
@@ -139,7 +140,14 @@ Accept: application/json
 - Autentikasi memakai **session login web** yang sama (cookie session).
 - Request **tanpa login** ditolak dengan **HTTP 401** dan body JSON
   `{"message":"Unauthenticated."}`.
-- Request dengan session login (admin maupun viewer) mengembalikan JSON:
+- Query string opsional:
+  - `search` — cari pada kode atau nama (contoh: `?search=laptop`)
+  - `category_id` — filter kategori (contoh: `?category_id=1`)
+  - `status` — filter status: `aktif` atau `nonaktif`
+  - `page` — halaman (default `1`)
+  - `per_page` — jumlah per halaman (default `8`, maks `50`)
+- Request dengan session login (admin maupun viewer) mengembalikan JSON
+  berisi `data`, `meta` (pagination), dan `summary` (ringkasan hasil filter):
 
 ```json
 {
@@ -152,7 +160,20 @@ Accept: application/json
       "category_id": 1,
       "status": "aktif"
     }
-  ]
+  ],
+  "meta": {
+    "current_page": 1,
+    "last_page": 1,
+    "per_page": 8,
+    "total": 1,
+    "from": 1,
+    "to": 1
+  },
+  "summary": {
+    "total": 1,
+    "aktif": 1,
+    "nonaktif": 0
+  }
 }
 ```
 
