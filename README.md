@@ -46,7 +46,7 @@ Pastikan sudah terpasang di komputer Anda:
 ### 1. Clone repository dan masuk ke folder proyek
 
 ```bash
-git clone <url-repository> tes-laravel-ddms
+git clone https://github.com/yayanbachtiar/tes-laravel-ddms.git tes-laravel-ddms
 cd tes-laravel-ddms
 ```
 
@@ -168,11 +168,13 @@ Cara mencobanya:
    ```
 
 3. **Dengan cookie session lewat curl** — ambil cookie dari browser setelah
-   login (DevTools → Application → Cookies), lalu:
+   login (DevTools → Application → Cookies), lalu ganti nama cookie sesuai
+   yang terlihat di browser (default: `katalog-peralatan-kantor-session`,
+   berasal dari `APP_NAME`):
 
    ```bash
    curl -H "Accept: application/json" \
-        -b "laravel_session=<nilai-cookie-session>" \
+        -b "katalog-peralatan-kantor-session=<nilai-cookie-session>" \
         http://localhost:8000/api/equipment
    ```
 

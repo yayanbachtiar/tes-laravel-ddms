@@ -9,11 +9,18 @@ use Illuminate\Validation\Rule;
 class EquipmentRequest extends FormRequest
 {
     /**
-     * Otorisasi ditangani policy di controller; request ini fokus validasi.
+     * Otorisasi ditegakkan juga di sini agar viewer selalu mendapat 403
+     * sebelum validasi berjalan (controller tetap memanggil Gate::authorize).
      */
     public function authorize(): bool
     {
-        return true;
+        $equipment = $this->route('equipment');
+
+        if ($equipment instanceof Equipment) {
+            return $this->user()?->can('update', $equipment) ?? false;
+        }
+
+        return $this->user()?->can('create', Equipment::class) ?? false;
     }
 
     /**

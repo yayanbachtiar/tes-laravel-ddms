@@ -51,6 +51,11 @@ class EquipmentTest extends TestCase
             ->assertForbidden();
         $this->assertDatabaseMissing('equipment', ['code' => 'ELK-100']);
 
+        // Viewer tetap ditolak 403 meskipun payload yang dikirim tidak valid.
+        $this->actingAs($this->viewer)
+            ->post(route('equipment.store'), [])
+            ->assertForbidden();
+
         // Viewer tidak dapat membuka form tambah/ubah.
         $this->actingAs($this->viewer)
             ->get(route('equipment.create'))

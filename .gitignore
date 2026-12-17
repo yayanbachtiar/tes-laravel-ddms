@@ -30,3 +30,6 @@ Thumbs.db
 /catatan-pengerjaan.pdf
 /catatan-pengerjaan.md
 /buat-catatan-pdf.py
+
+# Catatan internal tooling
+/.workbuddy-ai/

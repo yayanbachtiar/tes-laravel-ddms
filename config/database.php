@@ -61,6 +61,10 @@ return [
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                // Reuse koneksi antar request (berguna saat DB remote/latensi tinggi).
+                PDO::ATTR_PERSISTENT => env('DB_PERSISTENT', false),
+                // Emulate prepares: 1 round-trip per query (hemat ~50% saat DB remote).
+                PDO::ATTR_EMULATE_PREPARES => env('DB_EMULATE_PREPARES', false),
             ]) : [],
         ],
 
@@ -81,6 +85,10 @@ return [
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                // Reuse koneksi antar request (berguna saat DB remote/latensi tinggi).
+                PDO::ATTR_PERSISTENT => env('DB_PERSISTENT', false),
+                // Emulate prepares: 1 round-trip per query (hemat ~50% saat DB remote).
+                PDO::ATTR_EMULATE_PREPARES => env('DB_EMULATE_PREPARES', false),
             ]) : [],
         ],
 

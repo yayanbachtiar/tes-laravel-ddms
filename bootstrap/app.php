@@ -12,7 +12,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        // Cloud Run (Google Front End) terminates TLS and forwards requests
+        // over HTTP with X-Forwarded-* headers. Trusting the proxy lets Laravel
+        // detect HTTPS correctly (secure cookies, generated URLs).
+        $middleware->trustProxies(at: '*');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
