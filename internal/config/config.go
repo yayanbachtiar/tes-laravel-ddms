@@ -1,4 +1,6 @@
-package main
+// Package config memuat konfigurasi aplikasi dari environment variable
+// (dengan dukungan file .env sederhana).
+package config
 
 import (
 	"os"
@@ -7,20 +9,30 @@ import (
 	"time"
 )
 
+// Version adalah versi aplikasi yang ikut dicatat pada setiap baris log.
+const Version = "1.0.0"
+
 // Config menyimpan konfigurasi aplikasi yang dibaca dari environment variable.
 type Config struct {
-	AppName          string
-	Addr             string
-	DBDriver         string // "mysql" atau "sqlite"
-	DBHost           string
-	DBPort           string
-	DBName           string
-	DBUser           string
-	DBPass           string
+	AppName string
+	Env     string // APP_ENV, mis. development | staging | production
+	Addr    string
+
+	DBDriver string // "mysql" atau "sqlite"
+	DBHost   string
+	DBPort   string
+	DBName   string
+	DBUser   string
+	DBPass   string
+
 	SessionLifetime  time.Duration
 	RememberLifetime time.Duration
 	CookieName       string
 	BcryptCost       int
+
+	LogLevel   string // debug | info | warn | error
+	LogFormat  string // json | text
+	GCPProject string // GOOGLE_CLOUD_PROJECT (opsional, untuk korelasi trace di Cloud Logging)
 }
 
 // LoadConfig membaca konfigurasi dari environment dengan nilai default yang
@@ -50,6 +62,7 @@ func LoadConfig() Config {
 
 	return Config{
 		AppName:          env("APP_NAME", "Katalog Peralatan Kantor"),
+		Env:              env("APP_ENV", "development"),
 		Addr:             addr,
 		DBDriver:         driver,
 		DBHost:           env("DB_HOST", "127.0.0.1"),
@@ -61,12 +74,15 @@ func LoadConfig() Config {
 		RememberLifetime: 30 * 24 * time.Hour,
 		CookieName:       env("SESSION_COOKIE", "katalog_session"),
 		BcryptCost:       cost,
+		LogLevel:         env("LOG_LEVEL", "info"),
+		LogFormat:        env("LOG_FORMAT", "json"),
+		GCPProject:       env("GOOGLE_CLOUD_PROJECT", ""),
 	}
 }
 
-// loadDotEnv membaca file .env sederhana (KEY=VALUE) bila ada. Variabel yang
+// LoadDotEnv membaca file .env sederhana (KEY=VALUE) bila ada. Variabel yang
 // sudah di-set di environment tidak ditimpa.
-func loadDotEnv(path string) {
+func LoadDotEnv(path string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return

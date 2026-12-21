@@ -1,6 +1,8 @@
-package main
+package httpdelivery
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -11,11 +13,19 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"katalog-peralatan/internal/config"
+	"katalog-peralatan/internal/domain"
+	"katalog-peralatan/internal/infrastructure/logging"
+	"katalog-peralatan/internal/infrastructure/persistence"
+	"katalog-peralatan/internal/infrastructure/security"
+	"katalog-peralatan/internal/usecase"
 )
 
 var (
@@ -24,49 +34,128 @@ var (
 	tokenInputRe = regexp.MustCompile(`name="_token" value="([^"]+)"`)
 )
 
+// syncBuffer menampung baris log dari server uji (aman antar goroutine).
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) entries(t *testing.T) []map[string]any {
+	t.Helper()
+	raw := strings.TrimSpace(b.String())
+	if raw == "" {
+		return nil
+	}
+	entries := make([]map[string]any, 0)
+	for _, line := range strings.Split(raw, "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("baris log bukan JSON valid: %v; baris: %s", err, line)
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
 type testApp struct {
-	t      *testing.T
-	app    *App
-	store  *Store
-	server *httptest.Server
+	t          *testing.T
+	server     *httptest.Server
+	db         *persistence.DB
+	cfg        config.Config
+	users      *persistence.UserRepository
+	categories *persistence.CategoryRepository
+	equipment  *persistence.EquipmentRepository
+	sessions   *persistence.SessionRepository
+	seeder     *persistence.Seeder
+	hasher     *security.BcryptHasher
+	logs       *syncBuffer
 }
 
 func newTestApp(t *testing.T) *testApp {
 	t.Helper()
 
-	dsn := fmt.Sprintf("file:testdb%d?mode=memory&cache=shared", atomic.AddInt64(&testDBSeq, 1))
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatalf("buka database: %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = db.Close() })
-
-	store := &Store{db: db, driver: "sqlite"}
-	if err := store.migrate(); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	if err := store.seed(bcrypt.MinCost); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-
-	cfg := Config{
+	cfg := config.Config{
 		AppName:          "Katalog Peralatan Kantor (Test)",
+		Env:              "test",
 		DBDriver:         "sqlite",
+		DBName:           fmt.Sprintf("file:testdb%d?mode=memory&cache=shared", atomic.AddInt64(&testDBSeq, 1)),
 		SessionLifetime:  time.Hour,
 		RememberLifetime: 24 * time.Hour,
 		CookieName:       "katalog_session",
 		BcryptCost:       bcrypt.MinCost,
-	}
-	app, err := newApp(cfg, store)
-	if err != nil {
-		t.Fatalf("newApp: %v", err)
+		LogLevel:         "debug",
+		LogFormat:        "json",
 	}
 
-	server := httptest.NewServer(app.handler())
+	db, err := persistence.Open(cfg)
+	if err != nil {
+		t.Fatalf("buka database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ctx := context.Background()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	hasher := security.NewBcryptHasher(bcrypt.MinCost)
+	logs := &syncBuffer{}
+	log := logging.New(logging.Config{
+		Service:     "katalog-peralatan",
+		Version:     config.Version,
+		Environment: "test",
+		Level:       logging.LevelDebug,
+		Format:      logging.FormatJSON,
+		Out:         logs,
+	})
+
+	seeder := persistence.NewSeeder(db, hasher, log.With(logging.Fields{"logger": "database"}))
+	if err := seeder.Seed(ctx); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	users := persistence.NewUserRepository(db)
+	categories := persistence.NewCategoryRepository(db)
+	equipment := persistence.NewEquipmentRepository(db)
+	sessions := persistence.NewSessionRepository(db)
+
+	sessionSvc := usecase.NewSessionService(sessions, cfg.SessionLifetime, cfg.RememberLifetime)
+	authSvc := usecase.NewAuthService(users, sessionSvc, hasher)
+	equipmentSvc := usecase.NewEquipmentService(equipment, categories)
+
+	srv, err := New(cfg, authSvc, sessionSvc, equipmentSvc, log)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	server := httptest.NewServer(srv.Handler())
 	t.Cleanup(server.Close)
 
-	return &testApp{t: t, app: app, store: store, server: server}
+	return &testApp{
+		t:          t,
+		server:     server,
+		db:         db,
+		cfg:        cfg,
+		users:      users,
+		categories: categories,
+		equipment:  equipment,
+		sessions:   sessions,
+		seeder:     seeder,
+		hasher:     hasher,
+		logs:       logs,
+	}
 }
 
 type client struct {
@@ -183,23 +272,23 @@ func (c *client) mustLogin(email, password string) {
 func (ta *testApp) countEquipment(code string) int {
 	ta.t.Helper()
 	var n int
-	if err := ta.store.db.QueryRow(`SELECT COUNT(*) FROM equipment WHERE code = ?`, code).Scan(&n); err != nil {
+	if err := ta.db.SQL().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM equipment WHERE code = ?`, code).Scan(&n); err != nil {
 		ta.t.Fatalf("hitung equipment: %v", err)
 	}
 	return n
 }
 
-func (ta *testApp) equipmentByCode(code string) *Equipment {
+func (ta *testApp) equipmentByCode(code string) *domain.Equipment {
 	ta.t.Helper()
 	var id int64
-	err := ta.store.db.QueryRow(`SELECT id FROM equipment WHERE code = ?`, code).Scan(&id)
+	err := ta.db.SQL().QueryRowContext(context.Background(), `SELECT id FROM equipment WHERE code = ?`, code).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	if err != nil {
 		ta.t.Fatalf("cari equipment: %v", err)
 	}
-	e, err := ta.store.equipmentByID(id)
+	e, err := ta.equipment.FindByID(context.Background(), id)
 	if err != nil {
 		ta.t.Fatalf("ambil equipment: %v", err)
 	}
@@ -209,7 +298,7 @@ func (ta *testApp) equipmentByCode(code string) *Equipment {
 func (ta *testApp) categoryID(name string) int64 {
 	ta.t.Helper()
 	var id int64
-	if err := ta.store.db.QueryRow(`SELECT id FROM categories WHERE name = ?`, name).Scan(&id); err != nil {
+	if err := ta.db.SQL().QueryRowContext(context.Background(), `SELECT id FROM categories WHERE name = ?`, name).Scan(&id); err != nil {
 		ta.t.Fatalf("cari kategori %s: %v", name, err)
 	}
 	return id
@@ -240,8 +329,9 @@ func assertNotContains(t *testing.T, body, unwanted string) {
 
 func TestSeedDataAwal(t *testing.T) {
 	ta := newTestApp(t)
+	ctx := context.Background()
 
-	cats, err := ta.store.categories()
+	cats, err := ta.categories.List(ctx)
 	if err != nil {
 		t.Fatalf("kategori: %v", err)
 	}
@@ -249,13 +339,13 @@ func TestSeedDataAwal(t *testing.T) {
 		t.Fatalf("jumlah kategori = %d, ingin 4", len(cats))
 	}
 
-	users, err := ta.store.countUsers()
+	users, err := ta.users.Count(ctx)
 	if err != nil || users != 2 {
 		t.Fatalf("jumlah user = %d (err %v), ingin 2", users, err)
 	}
 
 	var total int
-	if err := ta.store.db.QueryRow(`SELECT COUNT(*) FROM equipment`).Scan(&total); err != nil {
+	if err := ta.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM equipment`).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
 	if total != 8 {
@@ -263,10 +353,10 @@ func TestSeedDataAwal(t *testing.T) {
 	}
 
 	// Seeder idempoten: dijalankan ulang tidak menggandakan data.
-	if err := ta.store.seed(bcrypt.MinCost); err != nil {
+	if err := ta.seeder.Seed(ctx); err != nil {
 		t.Fatalf("seed ulang: %v", err)
 	}
-	if err := ta.store.db.QueryRow(`SELECT COUNT(*) FROM equipment`).Scan(&total); err != nil {
+	if err := ta.db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM equipment`).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
 	if total != 8 {
@@ -397,7 +487,7 @@ func TestViewerTidakDapatMengubahDataMelaluiBackend(t *testing.T) {
 		"code":        {"ELK-100"},
 		"name":        {"Laptop Uji"},
 		"category_id": {fmt.Sprint(catID)},
-		"status":      {StatusAktif},
+		"status":      {domain.StatusAktif},
 	}
 
 	viewer := ta.newClient()
@@ -451,7 +541,7 @@ func TestPenambahanDenganKodeDuplikatDitolak(t *testing.T) {
 		"code":        {"ELK-100"},
 		"name":        {"Laptop Uji"},
 		"category_id": {fmt.Sprint(catID)},
-		"status":      {StatusAktif},
+		"status":      {domain.StatusAktif},
 	}
 
 	first := c.submitForm("/equipment", "/equipment/create", cloneValues(form))
@@ -488,7 +578,7 @@ func TestPerubahanTanpaMenggantiKodeBerhasilDisimpan(t *testing.T) {
 		"code":        {"ELK-100"},
 		"name":        {"Nama Lama"},
 		"category_id": {fmt.Sprint(catID)},
-		"status":      {StatusAktif},
+		"status":      {domain.StatusAktif},
 	})
 	assertStatus(t, created, http.StatusFound)
 	eq = ta.equipmentByCode("ELK-100")
@@ -501,7 +591,7 @@ func TestPerubahanTanpaMenggantiKodeBerhasilDisimpan(t *testing.T) {
 		"code":        {"ELK-100"},
 		"name":        {"Nama Baru"},
 		"category_id": {fmt.Sprint(catID)},
-		"status":      {StatusNonaktif},
+		"status":      {domain.StatusNonaktif},
 	})
 	assertStatus(t, resp, http.StatusFound)
 	if resp.location != "/equipment" {
@@ -509,7 +599,7 @@ func TestPerubahanTanpaMenggantiKodeBerhasilDisimpan(t *testing.T) {
 	}
 
 	updated := ta.equipmentByCode("ELK-100")
-	if updated == nil || updated.ID != eq.ID || updated.Name != "Nama Baru" || updated.Status != StatusNonaktif {
+	if updated == nil || updated.ID != eq.ID || updated.Name != "Nama Baru" || updated.Status != domain.StatusNonaktif {
 		t.Fatalf("data tidak terperbarui dengan benar: %+v", updated)
 	}
 
@@ -531,7 +621,7 @@ func TestAdminDapatMenambahDanMenghapusPeralatan(t *testing.T) {
 		"code":        {"FRN-100"},
 		"name":        {"Rak Buku"},
 		"category_id": {fmt.Sprint(catID)},
-		"status":      {StatusAktif},
+		"status":      {domain.StatusAktif},
 	})
 	assertStatus(t, created, http.StatusFound)
 
@@ -588,7 +678,7 @@ func TestUpdateKeKodeMilikPeralatanLainDitolak(t *testing.T) {
 		"code":        {first.Code},
 		"name":        {"Monitor Diubah"},
 		"category_id": {fmt.Sprint(catID)},
-		"status":      {StatusAktif},
+		"status":      {domain.StatusAktif},
 	})
 	assertStatus(t, resp, http.StatusUnprocessableEntity)
 	assertContains(t, resp.body, "Kode peralatan sudah digunakan, gunakan kode lain.")
@@ -608,7 +698,7 @@ func TestUpdateDenganKategoriTidakValidDitolak(t *testing.T) {
 		"code":        {eq.Code},
 		"name":        {eq.Name},
 		"category_id": {"9999"},
-		"status":      {StatusAktif},
+		"status":      {domain.StatusAktif},
 	})
 	assertStatus(t, resp, http.StatusUnprocessableEntity)
 	assertContains(t, resp.body, "Kategori yang dipilih tidak valid.")
@@ -623,7 +713,7 @@ func TestAdminTanpaTokenCSRFDitolak(t *testing.T) {
 		"code":        {"ELK-777"},
 		"name":        {"Tanpa Token"},
 		"category_id": {fmt.Sprint(ta.categoryID("Elektronik"))},
-		"status":      {StatusAktif},
+		"status":      {domain.StatusAktif},
 	})
 	assertStatus(t, resp, 419)
 	if ta.countEquipment("ELK-777") != 0 {
@@ -634,9 +724,9 @@ func TestAdminTanpaTokenCSRFDitolak(t *testing.T) {
 // ---- REST API ----
 
 type apiEquipmentResponse struct {
-	Data    []APIEquipment `json:"data"`
-	Meta    PaginationMeta `json:"meta"`
-	Summary Summary        `json:"summary"`
+	Data    []domain.APIEquipment `json:"data"`
+	Meta    domain.PaginationMeta `json:"meta"`
+	Summary domain.Summary        `json:"summary"`
 }
 
 type apiErrorResponse struct {
@@ -770,7 +860,7 @@ func TestAPIDapatMemfilterKategoriDanStatus(t *testing.T) {
 		t.Fatalf("kombinasi filter tidak sesuai: data=%d summary=%+v", len(payload.Data), payload.Summary)
 	}
 	for _, item := range payload.Data {
-		if item.CategoryID != elektronik || item.Status != StatusAktif || !strings.HasPrefix(item.Code, "ELK") {
+		if item.CategoryID != elektronik || item.Status != domain.StatusAktif || !strings.HasPrefix(item.Code, "ELK") {
 			t.Fatalf("item tidak sesuai filter: %+v", item)
 		}
 	}
@@ -778,18 +868,19 @@ func TestAPIDapatMemfilterKategoriDanStatus(t *testing.T) {
 
 func TestAPIMembagiHasilKeDalamHalaman(t *testing.T) {
 	ta := newTestApp(t)
+	ctx := context.Background()
 
 	// Kosongkan data seed lalu isi 10 peralatan berurutan.
-	if _, err := ta.store.db.Exec(`DELETE FROM equipment`); err != nil {
+	if _, err := ta.db.SQL().ExecContext(ctx, `DELETE FROM equipment`); err != nil {
 		t.Fatal(err)
 	}
 	catID := ta.categoryID("Elektronik")
 	for i := 1; i <= 10; i++ {
-		if _, err := ta.store.createEquipment(EquipmentInput{
+		if _, err := ta.equipment.Create(ctx, domain.EquipmentInput{
 			Code:       fmt.Sprintf("EQP-%03d", i),
 			Name:       fmt.Sprintf("Peralatan %d", i),
 			CategoryID: catID,
-			Status:     StatusAktif,
+			Status:     domain.StatusAktif,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -877,6 +968,207 @@ func TestAPIHalamanDiLuarJangkauanMengembalikanDataKosong(t *testing.T) {
 	}
 	if !strings.Contains(resp.body, `"data":[]`) {
 		t.Fatalf("data harus array kosong, body: %s", resp.body)
+	}
+}
+
+// ---- Log terstruktur ----
+
+func findLogEntry(entries []map[string]any, match func(map[string]any) bool) map[string]any {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if match(entries[i]) {
+			return entries[i]
+		}
+	}
+	return nil
+}
+
+func TestLogAksesRequestJSONDenganTraceID(t *testing.T) {
+	ta := newTestApp(t)
+	c := ta.newClient()
+
+	resp := c.do(http.MethodGet, "/login", nil, map[string]string{
+		"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+	})
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.header.Get("X-Request-ID"); got != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("X-Request-ID = %q, ingin trace id dari traceparent", got)
+	}
+
+	access := findLogEntry(ta.logs.entries(t), func(e map[string]any) bool {
+		return e["event_action"] == "http.request" && e["http_request_path"] == "/login"
+	})
+	if access == nil {
+		t.Fatal("baris log akses http.request untuk /login tidak ditemukan")
+	}
+
+	checks := map[string]any{
+		"severity":             "INFO",
+		"level":                "info",
+		"logger":               "http",
+		"message":              "http request completed",
+		"service":              "katalog-peralatan",
+		"service_version":      config.Version,
+		"environment":          "test",
+		"trace_id":             "4bf92f3577b34da6a3ce929d0e0e4736",
+		"span_id":              "00f067aa0ba902b7",
+		"event_action":         "http.request",
+		"event_outcome":        "success",
+		"http_request_method":  "GET",
+		"http_request_path":    "/login",
+		"http_response_status": float64(200),
+	}
+	for key, want := range checks {
+		if access[key] != want {
+			t.Fatalf("field %q = %v, ingin %v", key, access[key], want)
+		}
+	}
+	for _, key := range []string{"timestamp", "http_response_latency_ms", "http_response_bytes", "client_ip", "user_agent"} {
+		if _, ok := access[key]; !ok {
+			t.Fatalf("field %q tidak ada pada log akses", key)
+		}
+	}
+}
+
+func TestLogTidakMemuatPasswordAtauTokenSesi(t *testing.T) {
+	ta := newTestApp(t)
+	c := ta.newClient()
+
+	const secret = "sangat-rahasia-123"
+	failed := c.login("admin@example.com", secret)
+	assertStatus(t, failed, http.StatusUnprocessableEntity)
+	c.mustLogin("admin@example.com", "password")
+
+	raw := ta.logs.String()
+	if strings.Contains(raw, secret) {
+		t.Fatal("password yang dicoba saat login tidak boleh tercatat di log")
+	}
+
+	baseURL, _ := url.Parse(c.base)
+	for _, cookie := range c.http.Jar.Cookies(baseURL) {
+		if cookie.Value != "" && strings.Contains(raw, cookie.Value) {
+			t.Fatal("nilai cookie sesi tidak boleh tercatat di log")
+		}
+	}
+
+	for _, entry := range ta.logs.entries(t) {
+		for _, forbidden := range []string{"password", "cookie", "csrf_token", "_token", "session_id"} {
+			if _, ok := entry[forbidden]; ok {
+				t.Fatalf("log tidak boleh memuat field %q", forbidden)
+			}
+		}
+	}
+
+	entries := ta.logs.entries(t)
+	loginFailed := findLogEntry(entries, func(e map[string]any) bool {
+		return e["event_action"] == "auth.login" && e["event_outcome"] == "failure"
+	})
+	if loginFailed == nil {
+		t.Fatal("log auth.login gagal tidak ditemukan")
+	}
+	if loginFailed["severity"] != "WARNING" || loginFailed["level"] != "warn" || loginFailed["reason"] != "invalid_credentials" {
+		t.Fatalf("log login gagal tidak sesuai: %+v", loginFailed)
+	}
+
+	loginOK := findLogEntry(entries, func(e map[string]any) bool {
+		return e["event_action"] == "auth.login" && e["event_outcome"] == "success"
+	})
+	if loginOK == nil {
+		t.Fatal("log auth.login berhasil tidak ditemukan")
+	}
+	if loginOK["severity"] != "INFO" || loginOK["email"] != "admin@example.com" || loginOK["user_role"] != "admin" {
+		t.Fatalf("log login berhasil tidak sesuai: %+v", loginOK)
+	}
+	if loginOK["user_id"] == nil {
+		t.Fatal("log login berhasil harus memuat user_id")
+	}
+	if trace, _ := loginOK["trace_id"].(string); trace == "" {
+		t.Fatal("log login berhasil harus membawa trace_id request")
+	}
+}
+
+func TestLogKeamananSaatViewerDitolak(t *testing.T) {
+	ta := newTestApp(t)
+	c := ta.newClient()
+	c.mustLogin("viewer@example.com", "password")
+
+	resp := c.submitForm("/equipment", "/equipment", url.Values{})
+	assertStatus(t, resp, http.StatusForbidden)
+
+	entries := ta.logs.entries(t)
+	denied := findLogEntry(entries, func(e map[string]any) bool {
+		return e["event_action"] == "security.access_denied"
+	})
+	if denied == nil {
+		t.Fatal("log security.access_denied tidak ditemukan")
+	}
+	checks := map[string]any{
+		"severity":            "WARNING",
+		"level":               "warn",
+		"logger":              "security",
+		"event_outcome":       "denied",
+		"reason":              "admin_role_required",
+		"user_role":           "viewer",
+		"http_request_method": "POST",
+		"http_request_path":   "/equipment",
+	}
+	for key, want := range checks {
+		if denied[key] != want {
+			t.Fatalf("field %q = %v, ingin %v", key, denied[key], want)
+		}
+	}
+	if denied["user_id"] == nil {
+		t.Fatal("log access_denied harus memuat user_id")
+	}
+
+	access := findLogEntry(entries, func(e map[string]any) bool {
+		return e["event_action"] == "http.request" && e["http_request_path"] == "/equipment" && e["http_response_status"] == float64(403)
+	})
+	if access == nil {
+		t.Fatal("log akses 403 untuk /equipment tidak ditemukan")
+	}
+	if access["severity"] != "WARNING" || access["event_outcome"] != "failure" || access["user_role"] != "viewer" {
+		t.Fatalf("log akses 403 tidak sesuai: %+v", access)
+	}
+}
+
+func TestLogPermintaanAPITanpaLogin(t *testing.T) {
+	ta := newTestApp(t)
+	c := ta.newClient()
+
+	resp := c.do(http.MethodGet, "/api/equipment", nil, map[string]string{
+		"Accept":                "application/json",
+		"X-Cloud-Trace-Context": "105445aa7843bc8bf206b120001000/1;o=1",
+	})
+	assertStatus(t, resp, http.StatusUnauthorized)
+	if got := resp.header.Get("X-Request-ID"); got != "105445aa7843bc8bf206b120001000" {
+		t.Fatalf("X-Request-ID = %q, ingin trace id dari X-Cloud-Trace-Context", got)
+	}
+
+	entries := ta.logs.entries(t)
+	denied := findLogEntry(entries, func(e map[string]any) bool {
+		return e["event_action"] == "security.unauthenticated"
+	})
+	if denied == nil {
+		t.Fatal("log security.unauthenticated tidak ditemukan")
+	}
+	checks := map[string]any{
+		"severity":      "WARNING",
+		"event_outcome": "denied",
+		"reason":        "unauthenticated",
+		"trace_id":      "105445aa7843bc8bf206b120001000",
+		"span_id":       "0000000000000001",
+	}
+	for key, want := range checks {
+		if denied[key] != want {
+			t.Fatalf("field %q = %v, ingin %v", key, denied[key], want)
+		}
+	}
+
+	access := findLogEntry(entries, func(e map[string]any) bool {
+		return e["event_action"] == "http.request" && e["http_request_path"] == "/api/equipment"
+	})
+	if access == nil || access["http_response_status"] != float64(401) || access["severity"] != "WARNING" {
+		t.Fatalf("log akses 401 tidak sesuai: %+v", access)
 	}
 }
 

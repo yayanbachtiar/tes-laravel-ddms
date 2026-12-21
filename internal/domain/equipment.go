@@ -1,37 +1,10 @@
-package main
+package domain
 
-import "database/sql"
-
+// Status peralatan.
 const (
-	RoleAdmin  = "admin"
-	RoleViewer = "viewer"
-
 	StatusAktif    = "aktif"
 	StatusNonaktif = "nonaktif"
 )
-
-// User adalah pengguna aplikasi dengan salah satu peran: admin atau viewer.
-type User struct {
-	ID       int64
-	Name     string
-	Email    string
-	Role     string
-	Password string
-}
-
-func (u *User) IsAdmin() bool {
-	return u != nil && u.Role == RoleAdmin
-}
-
-func (u *User) IsViewer() bool {
-	return u != nil && u.Role == RoleViewer
-}
-
-// Category adalah kategori peralatan (Elektronik, Furnitur, dst.).
-type Category struct {
-	ID   int64
-	Name string
-}
 
 // Equipment adalah satu baris data peralatan.
 type Equipment struct {
@@ -43,9 +16,8 @@ type Equipment struct {
 	Status       string
 }
 
-func (e Equipment) IsActive() bool {
-	return e.Status == StatusAktif
-}
+// IsActive melaporkan apakah peralatan berstatus aktif.
+func (e Equipment) IsActive() bool { return e.Status == StatusAktif }
 
 // EquipmentInput adalah data peralatan yang sudah tervalidasi dan siap disimpan.
 type EquipmentInput struct {
@@ -91,12 +63,10 @@ type Summary struct {
 	Nonaktif int `json:"nonaktif"`
 }
 
-// Session adalah sesi login yang disimpan di tabel sessions.
-type Session struct {
-	ID           string
-	UserID       sql.NullInt64
-	CSRFToken    string
-	FlashSuccess sql.NullString
-	IntendedURL  sql.NullString
-	ExpiresAt    string
+// EquipmentPage adalah hasil query daftar peralatan: item halaman saat ini,
+// metadata pagination, dan ringkasan seluruh hasil filter.
+type EquipmentPage struct {
+	Items   []APIEquipment
+	Meta    PaginationMeta
+	Summary Summary
 }
