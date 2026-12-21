@@ -1,8 +1,15 @@
-# Katalog Peralatan Kantor — Versi Go
+# Katalog Peralatan Kantor — Versi Go (Laravel for Go)
 
 Versi **Go** dari aplikasi katalog peralatan kantor (aplikasi tes seleksi
 programmer Laravel) dengan fitur, alur, dan tampilan yang sama. Kode Laravel
 berada di branch `main`; versi Rust berada di branch `rust`.
+
+> **Catatan beta:** [Laravel for Go](https://laravel.com/go/docs/installation)
+> adalah framework resmi Laravel untuk Go yang saat ini masih berstatus
+> **beta** — API dan konfigurasinya dapat berubah sebelum rilis 1.0. Branch
+> `golang` ini adalah port fitur aplikasi Laravel ke Go dengan stack native
+> (`net/http` + `html/template`), mengikuti konteks Laravel for Go tanpa
+> bergantung pada framework yang masih beta tersebut.
 
 Aplikasi ini menyediakan login dengan dua peran (admin dan viewer),
 pengelolaan data peralatan (CRUD), endpoint REST API JSON yang dipakai halaman
