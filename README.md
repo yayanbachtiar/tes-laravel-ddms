@@ -430,21 +430,32 @@ go test -run '^$' -bench=. -benchmem ./internal/delivery/http/
 make bench
 ```
 
-Hasil pada Apple M1 (arm64), Go 1.26.5, `-benchtime=1s`:
+Hasil pada Apple M1 (arm64), Go 1.26.5, `-benchtime=1s` (median dari 3 run):
 
 | Skenario | ns/op | µs/op | req/s | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchmarkLoginPage` (`GET /login`) | 46.833 | 46,8 | 21.353 | 44.626 | 124 |
-| `BenchmarkEquipmentIndex` (`GET /equipment`, admin) | 112.729 | 112,7 | 8.871 | 270.545 | 297 |
-| `BenchmarkAPIList` (`GET /api/equipment`) | 115.249 | 115,2 | 8.677 | 19.046 | 261 |
-| `BenchmarkAPISearchFilter` (`GET /api/equipment?search=laptop&status=aktif`) | 103.204 | 103,2 | 9.690 | 17.285 | 213 |
-| `BenchmarkAPICreate` (`POST /equipment`, admin) | 66.176 | 66,2 | 15.111 | 18.023 | 229 |
+| `BenchmarkLoginPage` (`GET /login`) | 36.480 | 36,5 | 27.412 | 44.626 | 124 |
+| `BenchmarkEquipmentIndex` (`GET /equipment`, admin) | 92.348 | 92,3 | 10.829 | 270.547 | 298 |
+| `BenchmarkAPIList` (`GET /api/equipment`) | 87.753 | 87,8 | 11.396 | 19.044 | 261 |
+| `BenchmarkAPISearchFilter` (`GET /api/equipment?search=laptop&status=aktif`) | 94.503 | 94,5 | 10.582 | 17.285 | 213 |
+| `BenchmarkAPICreate` (`POST /equipment`, admin) | 71.942 | 71,9 | 13.900 | 18.023 | 229 |
 
-Perbandingan dengan versi Rust untuk skenario yang sama:
+Perbandingan tiga versi (PHP/Laravel vs Go vs Rust) untuk skenario yang sama:
 
-![Hasil benchmark Go vs Rust](docs/benchmark.png)
+![Hasil benchmark PHP vs Go vs Rust](docs/benchmark.png)
 
-> Angka dapat berbeda tergantung mesin dan kondisi beban.
+| Skenario | PHP mean (µs) | Go mean (µs) | Rust mean (µs) | PHP req/s | Go req/s | Rust req/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GET /login` | 966,3 | 36,5 | 92,7 | 1.035 | 27.412 | 10.787 |
+| `GET /equipment` (admin) | 2.321,9 | 92,3 | 162,7 | 431 | 10.829 | 6.146 |
+| `GET /api/equipment` | 2.760,3 | 87,8 | 133,2 | 362 | 11.396 | 7.508 |
+| `GET /api/equipment?search=laptop&status=aktif` | 3.736,5 | 94,5 | 167,0 | 268 | 10.582 | 5.988 |
+| `POST /equipment` (admin) | 5.102,6 | 71,9 | 235,2 | 196 | 13.900 | 4.252 |
+
+> Semua versi diukur in-process (tanpa jaringan) dengan SQLite in-memory dan
+> sesi database; detail lingkungan serta cara menjalankan versi PHP dan Rust
+> ada di README branch `main`. Angka dapat berbeda tergantung mesin dan
+> kondisi beban.
 
 ## Struktur Proyek
 
