@@ -434,22 +434,33 @@ cargo bench --bench benchmark
 make bench
 ```
 
-Hasil pada Apple M1 (arm64), Rust 1.99, profil `release` (2.000 iterasi per
-skenario, 500 untuk `POST /equipment`):
+Hasil pada Apple M1 (arm64), Rust 1.99, profil `release` (2000 iterasi per
+skenario, 500 untuk `POST /equipment`, median dari 3 run):
 
 | Skenario | mean (µs) | p50 (µs) | p95 (µs) | req/s |
 | --- | ---: | ---: | ---: | ---: |
-| `GET /login` | 90,0 | 84,5 | 122,3 | 11.110 |
-| `GET /equipment` (admin) | 147,6 | 139,5 | 197,7 | 6.773 |
-| `GET /api/equipment` | 134,9 | 126,9 | 179,4 | 7.412 |
-| `GET /api/equipment?search=laptop&status=aktif` | 147,9 | 143,8 | 177,7 | 6.762 |
-| `POST /equipment` (admin) | 215,2 | 206,4 | 264,9 | 4.647 |
+| `GET /login` | 92,7 | 84,7 | 130,4 | 10.787 |
+| `GET /equipment` (admin) | 162,7 | 141,5 | 214,2 | 6.146 |
+| `GET /api/equipment` | 133,2 | 126,2 | 172,7 | 7.508 |
+| `GET /api/equipment?search=laptop&status=aktif` | 167,0 | 146,6 | 227,8 | 5.988 |
+| `POST /equipment` (admin) | 235,2 | 214,8 | 339,2 | 4.252 |
 
-Perbandingan dengan versi Go untuk skenario yang sama:
+Perbandingan tiga versi (PHP/Laravel vs Go vs Rust) untuk skenario yang sama:
 
-![Hasil benchmark Go vs Rust](docs/benchmark.png)
+![Hasil benchmark PHP vs Go vs Rust](docs/benchmark.png)
 
-> Angka dapat berbeda tergantung mesin dan kondisi beban.
+| Skenario | PHP mean (µs) | Go mean (µs) | Rust mean (µs) | PHP req/s | Go req/s | Rust req/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GET /login` | 966,3 | 36,5 | 92,7 | 1.035 | 27.412 | 10.787 |
+| `GET /equipment` (admin) | 2.321,9 | 92,3 | 162,7 | 431 | 10.829 | 6.146 |
+| `GET /api/equipment` | 2.760,3 | 87,8 | 133,2 | 362 | 11.396 | 7.508 |
+| `GET /api/equipment?search=laptop&status=aktif` | 3.736,5 | 94,5 | 167,0 | 268 | 10.582 | 5.988 |
+| `POST /equipment` (admin) | 5.102,6 | 71,9 | 235,2 | 196 | 13.900 | 4.252 |
+
+> Semua versi diukur in-process (tanpa jaringan) dengan SQLite in-memory dan
+> sesi database; detail lingkungan serta cara menjalankan versi PHP dan Go
+> ada di README branch `main`. Angka dapat berbeda tergantung mesin dan
+> kondisi beban.
 
 ## Struktur Proyek
 
