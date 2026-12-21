@@ -38,6 +38,40 @@ satu baris ke stdout yang siap dikonsumsi Google Cloud Logging (Log Explorer),
 ELK, maupun Grafana Loki — detail skema log dan contoh query ada di README
 masing-masing branch.
 
+## Benchmark: Go vs Rust
+
+Kedua port (Go dan Rust) diuji dengan skenario HTTP end-to-end yang sama:
+request melewati router → middleware → handler → repository → SQLite in-memory,
+dikirim berurutan tanpa beban jaringan.
+
+![Hasil benchmark Go vs Rust](docs/benchmark.png)
+
+| Skenario | Go mean (µs) | Rust mean (µs) | Go req/s | Rust req/s | Go allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `GET /login` | 46,8 | 90,0 | 21.353 | 11.110 | 124 |
+| `GET /equipment` (admin) | 112,7 | 147,6 | 8.871 | 6.773 | 297 |
+| `GET /api/equipment` | 115,2 | 134,9 | 8.677 | 7.412 | 261 |
+| `GET /api/equipment?search=laptop&status=aktif` | 103,2 | 147,9 | 9.690 | 6.762 | 213 |
+| `POST /equipment` (admin) | 66,2 | 215,2 | 15.111 | 4.647 | 229 |
+
+- **Lingkungan:** Apple M1 (arm64), Go 1.26.5 (`testing.B`, `-benchtime=1s`),
+  Rust 1.99 (profil `release`, 2.000 iterasi per skenario; 500 untuk `POST /equipment`).
+- **Lokasi benchmark:** Go `internal/delivery/http/bench_test.go` di branch
+  `golang`; Rust `benches/benchmark.rs` di branch `rust`.
+- **Cara menjalankan ulang:**
+
+  ```bash
+  # branch golang
+  go test -run '^$' -bench=. -benchmem ./internal/delivery/http/
+  # branch rust
+  cargo bench --bench benchmark
+  ```
+
+- **Catatan:** angka di atas hasil pengukuran lokal di dalam proses (tanpa
+  server HTTP dan jaringan sungguhan), jadi bisa berbeda tergantung mesin,
+  versi compiler, dan kondisi beban. Benchmark ini membandingkan overhead
+  relatif kedua implementasi pada skenario yang identik, bukan angka produksi.
+
 ## Fitur
 
 | Ketentuan tes | Implementasi |
