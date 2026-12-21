@@ -1,54 +1,151 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
-use serde_json::Value;
-use sqlx::Row;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::config::Config;
-use crate::db::{Db, DbKind};
-use crate::models::{ApiEquipment, Equipment, EquipmentFilter, STATUS_AKTIF, STATUS_NONAKTIF};
-use crate::templates;
-use crate::{AppState, build_router};
+use crate::config::{Config, VERSION};
+use crate::delivery::http::Server;
+use crate::domain::equipment::{
+    ApiEquipment, Equipment, EquipmentFilter, EquipmentInput, STATUS_AKTIF, STATUS_NONAKTIF,
+};
+use crate::domain::repository::{CategoryRepository, EquipmentRepository};
+use crate::domain::user::User;
+use crate::infrastructure::logging::{Format, Level, LogConfig, Logger};
+use crate::infrastructure::persistence::category_repository::SqlCategoryRepository;
+use crate::infrastructure::persistence::db::{BindValue, Db, get_col};
+use crate::infrastructure::persistence::equipment_repository::SqlEquipmentRepository;
+use crate::infrastructure::persistence::seeder::Seeder;
+use crate::infrastructure::persistence::session_repository::SqlSessionRepository;
+use crate::infrastructure::persistence::user_repository::SqlUserRepository;
+use crate::infrastructure::security::BcryptHasher;
+use crate::usecase::auth::AuthService;
+use crate::usecase::equipment::EquipmentService;
+use crate::usecase::ports::PasswordHasher;
+use crate::usecase::session::SessionService;
 
-async fn test_state() -> AppState {
-    sqlx::any::install_default_drivers();
-    let pool = sqlx::any::AnyPoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("koneksi sqlite in-memory");
-    let db = Db {
-        pool,
-        kind: DbKind::Sqlite,
-    };
+// ---- Harness pengujian ----
+
+/// Menampung baris log dari server uji (aman antar thread).
+#[derive(Clone, Default)]
+struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for SharedBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SharedBuffer {
+    fn string(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap_or_default()
+    }
+
+    fn entries(&self) -> Vec<Value> {
+        let raw = self.string();
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        raw.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|err| {
+                    panic!("baris log bukan JSON valid: {err}; baris: {line}")
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+struct TestApp {
+    router: Router,
+    db: Db,
+    logs: SharedBuffer,
+    log: Logger,
+    hasher: Arc<dyn PasswordHasher>,
+    equipment_repo: Arc<SqlEquipmentRepository>,
+    categories: Arc<SqlCategoryRepository>,
+}
+
+async fn test_app() -> TestApp {
+    let cfg = Config::for_tests();
+    let db = Db::connect(&cfg).await.expect("koneksi sqlite in-memory");
     db.migrate().await.expect("migrate");
-    db.seed(4).await.expect("seed");
-    AppState {
-        cfg: Arc::new(Config::for_tests()),
+
+    let logs = SharedBuffer::default();
+    let log = Logger::new(
+        LogConfig {
+            service: "katalog-peralatan".to_string(),
+            version: VERSION.to_string(),
+            environment: "test".to_string(),
+            gcp_project: None,
+            level: Level::Debug,
+            format: Format::Json,
+        },
+        Box::new(logs.clone()),
+    );
+
+    let hasher: Arc<dyn PasswordHasher> = Arc::new(BcryptHasher::new(cfg.bcrypt_cost));
+    let seeder = Seeder::new(db.clone(), hasher.clone(), log.named("database"));
+    seeder.seed().await.expect("seed");
+
+    let users = Arc::new(SqlUserRepository::new(db.clone()));
+    let categories = Arc::new(SqlCategoryRepository::new(db.clone()));
+    let equipment_repo = Arc::new(SqlEquipmentRepository::new(db.clone()));
+    let sessions = Arc::new(SqlSessionRepository::new(db.clone()));
+
+    let session_svc = Arc::new(SessionService::new(
+        sessions,
+        cfg.session_lifetime_secs,
+        cfg.remember_lifetime_secs,
+    ));
+    let auth_svc = Arc::new(AuthService::new(users, session_svc.clone(), hasher.clone()));
+    let equipment_svc = Arc::new(EquipmentService::new(
+        equipment_repo.clone(),
+        categories.clone(),
+    ));
+
+    let server = Server::new(cfg, auth_svc, session_svc, equipment_svc, log.clone())
+        .expect("server terbentuk");
+
+    TestApp {
+        router: server.router(),
         db,
-        env: Arc::new(templates::build_env()),
+        logs,
+        log,
+        hasher,
+        equipment_repo,
+        categories,
     }
 }
 
 struct TestResponse {
     status: StatusCode,
     location: Option<String>,
+    request_id: Option<String>,
     body: String,
 }
 
 struct TestClient {
-    state: AppState,
+    app: TestApp,
     cookies: HashMap<String, String>,
 }
 
 impl TestClient {
-    fn new(state: AppState) -> Self {
+    fn new(app: TestApp) -> Self {
         Self {
-            state,
+            app,
             cookies: HashMap::new(),
         }
     }
@@ -58,6 +155,16 @@ impl TestClient {
         method: Method,
         path: &str,
         form: Option<&[(&str, &str)]>,
+    ) -> TestResponse {
+        self.send_with_headers(method, path, form, &[]).await
+    }
+
+    async fn send_with_headers(
+        &mut self,
+        method: Method,
+        path: &str,
+        form: Option<&[(&str, &str)]>,
+        extra_headers: &[(&str, &str)],
     ) -> TestResponse {
         let mut builder = Request::builder().method(method).uri(path);
         if !self.cookies.is_empty() {
@@ -69,6 +176,9 @@ impl TestClient {
                 .join("; ");
             builder = builder.header(header::COOKIE, cookie);
         }
+        for (key, value) in extra_headers {
+            builder = builder.header(*key, *value);
+        }
         let body = match form {
             Some(pairs) => {
                 builder = builder.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
@@ -78,7 +188,10 @@ impl TestClient {
         };
 
         let request = builder.body(body).expect("request valid");
-        let response = build_router(self.state.clone())
+        let response = self
+            .app
+            .router
+            .clone()
             .oneshot(request)
             .await
             .expect("response");
@@ -87,6 +200,11 @@ impl TestClient {
         let location = response
             .headers()
             .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let request_id = response
+            .headers()
+            .get("x-request-id")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         let set_cookies: Vec<String> = response
@@ -122,6 +240,7 @@ impl TestClient {
         TestResponse {
             status,
             location,
+            request_id,
             body: String::from_utf8_lossy(&bytes).to_string(),
         }
     }
@@ -186,69 +305,99 @@ fn extract_attr(body: &str, marker: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-async fn count_equipment(state: &AppState, code: &str) -> i64 {
-    let row = sqlx::query("SELECT COUNT(*) AS n FROM equipment WHERE code = ?")
-        .bind(code)
-        .fetch_one(&state.db.pool)
+async fn count_equipment(app: &TestApp, code: &str) -> i64 {
+    let row = app
+        .db
+        .fetch_one(
+            "SELECT COUNT(*) AS n FROM equipment WHERE code = ?",
+            &[BindValue::Text(code.to_string())],
+        )
         .await
         .expect("hitung equipment");
-    row.try_get::<i64, _>("n").expect("kolom n")
+    get_col(&row, "n").expect("kolom n")
 }
 
-async fn equipment_by_code(state: &AppState, code: &str) -> Option<Equipment> {
-    let row = sqlx::query("SELECT id FROM equipment WHERE code = ?")
-        .bind(code)
-        .fetch_optional(&state.db.pool)
+async fn equipment_by_code(app: &TestApp, code: &str) -> Option<Equipment> {
+    let row = app
+        .db
+        .fetch_optional(
+            "SELECT id FROM equipment WHERE code = ?",
+            &[BindValue::Text(code.to_string())],
+        )
         .await
         .expect("cari equipment");
-    let id: i64 = row?.try_get("id").expect("kolom id");
-    state.db.equipment_by_id(id).await.expect("ambil equipment")
+    let id: i64 = get_col(&row?, "id").expect("kolom id");
+    app.equipment_repo
+        .find_by_id(id)
+        .await
+        .expect("ambil equipment")
 }
 
-async fn category_id(state: &AppState, name: &str) -> i64 {
-    let row = sqlx::query("SELECT id FROM categories WHERE name = ?")
-        .bind(name)
-        .fetch_one(&state.db.pool)
+async fn category_id(app: &TestApp, name: &str) -> i64 {
+    let row = app
+        .db
+        .fetch_one(
+            "SELECT id FROM categories WHERE name = ?",
+            &[BindValue::Text(name.to_string())],
+        )
         .await
         .expect("cari kategori");
-    row.try_get("id").expect("kolom id")
+    get_col(&row, "id").expect("kolom id")
 }
 
 fn parse_json(body: &str) -> Value {
     serde_json::from_str(body).unwrap_or_else(|e| panic!("JSON tidak valid: {e}; body: {body}"))
 }
 
+fn find_log<'a>(entries: &'a [Value], pred: impl Fn(&Value) -> bool) -> Option<&'a Value> {
+    entries.iter().find(|entry| pred(entry))
+}
+
 // ---- Data awal & halaman ----
 
 #[tokio::test]
 async fn test_seed_data_awal() {
-    let state = test_state().await;
+    let app = test_app().await;
 
-    let categories = state.db.categories().await.expect("kategori");
+    let categories = app.categories.list().await.expect("kategori");
     assert_eq!(categories.len(), 4);
-    assert_eq!(state.db.count_users().await.expect("users"), 2);
 
-    let row = sqlx::query("SELECT COUNT(*) AS n FROM equipment")
-        .fetch_one(&state.db.pool)
+    let row = app
+        .db
+        .fetch_one("SELECT COUNT(*) AS n FROM users", &[])
         .await
         .unwrap();
-    let total: i64 = row.try_get("n").unwrap();
+    let users: i64 = get_col(&row, "n").unwrap();
+    assert_eq!(users, 2);
+
+    let row = app
+        .db
+        .fetch_one("SELECT COUNT(*) AS n FROM equipment", &[])
+        .await
+        .unwrap();
+    let total: i64 = get_col(&row, "n").unwrap();
     assert_eq!(total, 8);
 
     // Seeder idempoten: dijalankan ulang tidak menggandakan data.
-    state.db.seed(4).await.expect("seed ulang");
-    let row = sqlx::query("SELECT COUNT(*) AS n FROM equipment")
-        .fetch_one(&state.db.pool)
+    let seeder = Seeder::new(
+        app.db.clone(),
+        app.hasher.clone(),
+        app.log.named("database"),
+    );
+    seeder.seed().await.expect("seed ulang");
+    let row = app
+        .db
+        .fetch_one("SELECT COUNT(*) AS n FROM equipment", &[])
         .await
         .unwrap();
-    let total: i64 = row.try_get("n").unwrap();
+    let total: i64 = get_col(&row, "n").unwrap();
     assert_eq!(total, 8);
 }
 
 #[tokio::test]
 async fn test_halaman_login_dapat_dibuka() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
 
     let resp = c.get("/login").await;
     assert_eq!(resp.status, StatusCode::OK);
@@ -258,8 +407,8 @@ async fn test_halaman_login_dapat_dibuka() {
 
 #[tokio::test]
 async fn test_pengguna_belum_login_diarahkan_ke_login() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
 
     let resp = c.get("/equipment").await;
     assert_eq!(resp.status, StatusCode::FOUND);
@@ -268,8 +417,8 @@ async fn test_pengguna_belum_login_diarahkan_ke_login() {
 
 #[tokio::test]
 async fn test_admin_dapat_login_dan_logout() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
 
     let resp = c.login("admin@example.com", "password").await;
     assert_eq!(resp.status, StatusCode::FOUND);
@@ -292,8 +441,8 @@ async fn test_admin_dapat_login_dan_logout() {
 
 #[tokio::test]
 async fn test_login_dengan_password_salah_ditolak() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
 
     let resp = c.login("viewer@example.com", "password-salah").await;
     assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -307,8 +456,8 @@ async fn test_login_dengan_password_salah_ditolak() {
 
 #[tokio::test]
 async fn test_login_tanpa_token_csrf_ditolak() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
 
     let _ = c.get("/login").await; // membuat sesi tamu + cookie
     let resp = c
@@ -322,8 +471,8 @@ async fn test_login_tanpa_token_csrf_ditolak() {
 
 #[tokio::test]
 async fn test_admin_dapat_membuka_form_tambah_dan_ubah() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state.clone());
+    let app = test_app().await;
+    let mut c = TestClient::new(app.clone());
     c.must_login("admin@example.com", "password").await;
 
     let create = c.get("/equipment/create").await;
@@ -332,7 +481,7 @@ async fn test_admin_dapat_membuka_form_tambah_dan_ubah() {
     assert!(create.body.contains("Elektronik"));
     assert!(create.body.contains("Simpan Peralatan"));
 
-    let eq = equipment_by_code(&state, "ELK-001")
+    let eq = equipment_by_code(&app, "ELK-001")
         .await
         .expect("ELK-001 ada");
     let edit = c.get(&format!("/equipment/{}/edit", eq.id)).await;
@@ -344,8 +493,8 @@ async fn test_admin_dapat_membuka_form_tambah_dan_ubah() {
 
 #[tokio::test]
 async fn test_viewer_dapat_melihat_daftar_peralatan() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
     c.must_login("viewer@example.com", "password").await;
 
     let resp = c.get("/equipment").await;
@@ -360,10 +509,10 @@ async fn test_viewer_dapat_melihat_daftar_peralatan() {
 
 #[tokio::test]
 async fn test_viewer_tidak_dapat_mengubah_data_melalui_backend() {
-    let state = test_state().await;
-    let cat_id = category_id(&state, "Elektronik").await.to_string();
+    let app = test_app().await;
+    let cat_id = category_id(&app, "Elektronik").await.to_string();
 
-    let mut viewer = TestClient::new(state.clone());
+    let mut viewer = TestClient::new(app.clone());
     viewer.must_login("viewer@example.com", "password").await;
 
     // Viewer tidak dapat menambah data.
@@ -380,7 +529,7 @@ async fn test_viewer_tidak_dapat_mengubah_data_melalui_backend() {
         )
         .await;
     assert_eq!(resp.status, StatusCode::FORBIDDEN);
-    assert_eq!(count_equipment(&state, "ELK-100").await, 0);
+    assert_eq!(count_equipment(&app, "ELK-100").await, 0);
 
     // Viewer tetap ditolak 403 meskipun payload tidak valid.
     let resp = viewer.submit_form("/equipment", "/equipment", &[]).await;
@@ -391,7 +540,7 @@ async fn test_viewer_tidak_dapat_mengubah_data_melalui_backend() {
         viewer.get("/equipment/create").await.status,
         StatusCode::FORBIDDEN
     );
-    let eq = equipment_by_code(&state, "ELK-001")
+    let eq = equipment_by_code(&app, "ELK-001")
         .await
         .expect("ELK-001 ada");
     assert_eq!(
@@ -417,7 +566,7 @@ async fn test_viewer_tidak_dapat_mengubah_data_melalui_backend() {
         )
         .await;
     assert_eq!(resp.status, StatusCode::FORBIDDEN);
-    let after = equipment_by_code(&state, "ELK-001")
+    let after = equipment_by_code(&app, "ELK-001")
         .await
         .expect("ELK-001 ada");
     assert_eq!(after.name, "Laptop Lenovo ThinkPad");
@@ -431,16 +580,16 @@ async fn test_viewer_tidak_dapat_mengubah_data_melalui_backend() {
         )
         .await;
     assert_eq!(resp.status, StatusCode::FORBIDDEN);
-    assert_eq!(count_equipment(&state, "ELK-001").await, 1);
+    assert_eq!(count_equipment(&app, "ELK-001").await, 1);
 }
 
 // ---- Tes wajib 2: kode duplikat ditolak ----
 
 #[tokio::test]
 async fn test_penambahan_dengan_kode_duplikat_ditolak() {
-    let state = test_state().await;
-    let cat_id = category_id(&state, "Elektronik").await.to_string();
-    let mut c = TestClient::new(state.clone());
+    let app = test_app().await;
+    let cat_id = category_id(&app, "Elektronik").await.to_string();
+    let mut c = TestClient::new(app.clone());
     c.must_login("admin@example.com", "password").await;
 
     let first = c
@@ -457,7 +606,7 @@ async fn test_penambahan_dengan_kode_duplikat_ditolak() {
         .await;
     assert_eq!(first.status, StatusCode::FOUND);
     assert_eq!(first.location.as_deref(), Some("/equipment"));
-    assert_eq!(count_equipment(&state, "ELK-100").await, 1);
+    assert_eq!(count_equipment(&app, "ELK-100").await, 1);
 
     let second = c
         .submit_form(
@@ -478,16 +627,16 @@ async fn test_penambahan_dengan_kode_duplikat_ditolak() {
             .contains("Kode peralatan sudah digunakan, gunakan kode lain.")
     );
     assert!(second.body.contains("value=\"ELK-100\""));
-    assert_eq!(count_equipment(&state, "ELK-100").await, 1);
+    assert_eq!(count_equipment(&app, "ELK-100").await, 1);
 }
 
 // ---- Tes wajib 3: update tanpa mengganti kode berhasil ----
 
 #[tokio::test]
 async fn test_perubahan_tanpa_mengganti_kode_berhasil_disimpan() {
-    let state = test_state().await;
-    let cat_id = category_id(&state, "Elektronik").await.to_string();
-    let mut c = TestClient::new(state.clone());
+    let app = test_app().await;
+    let cat_id = category_id(&app, "Elektronik").await.to_string();
+    let mut c = TestClient::new(app.clone());
     c.must_login("admin@example.com", "password").await;
 
     let created = c
@@ -503,7 +652,7 @@ async fn test_perubahan_tanpa_mengganti_kode_berhasil_disimpan() {
         )
         .await;
     assert_eq!(created.status, StatusCode::FOUND);
-    let eq = equipment_by_code(&state, "ELK-100")
+    let eq = equipment_by_code(&app, "ELK-100")
         .await
         .expect("data uji dibuat");
 
@@ -523,9 +672,7 @@ async fn test_perubahan_tanpa_mengganti_kode_berhasil_disimpan() {
     assert_eq!(resp.status, StatusCode::FOUND);
     assert_eq!(resp.location.as_deref(), Some("/equipment"));
 
-    let updated = equipment_by_code(&state, "ELK-100")
-        .await
-        .expect("masih ada");
+    let updated = equipment_by_code(&app, "ELK-100").await.expect("masih ada");
     assert_eq!(updated.id, eq.id);
     assert_eq!(updated.name, "Nama Baru");
     assert_eq!(updated.status, STATUS_NONAKTIF);
@@ -540,9 +687,9 @@ async fn test_perubahan_tanpa_mengganti_kode_berhasil_disimpan() {
 
 #[tokio::test]
 async fn test_admin_dapat_menambah_dan_menghapus_peralatan() {
-    let state = test_state().await;
-    let cat_id = category_id(&state, "Furnitur").await.to_string();
-    let mut c = TestClient::new(state.clone());
+    let app = test_app().await;
+    let cat_id = category_id(&app, "Furnitur").await.to_string();
+    let mut c = TestClient::new(app.clone());
     c.must_login("admin@example.com", "password").await;
 
     let created = c
@@ -558,7 +705,7 @@ async fn test_admin_dapat_menambah_dan_menghapus_peralatan() {
         )
         .await;
     assert_eq!(created.status, StatusCode::FOUND);
-    let eq = equipment_by_code(&state, "FRN-100")
+    let eq = equipment_by_code(&app, "FRN-100")
         .await
         .expect("data baru ada");
 
@@ -574,13 +721,13 @@ async fn test_admin_dapat_menambah_dan_menghapus_peralatan() {
         .await;
     assert_eq!(deleted.status, StatusCode::FOUND);
     assert_eq!(deleted.location.as_deref(), Some("/equipment"));
-    assert_eq!(count_equipment(&state, "FRN-100").await, 0);
+    assert_eq!(count_equipment(&app, "FRN-100").await, 0);
 }
 
 #[tokio::test]
 async fn test_validasi_menolak_input_kosong() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
     c.must_login("admin@example.com", "password").await;
 
     let resp = c
@@ -604,15 +751,15 @@ async fn test_validasi_menolak_input_kosong() {
 
 #[tokio::test]
 async fn test_update_ke_kode_milik_peralatan_lain_ditolak() {
-    let state = test_state().await;
-    let cat_id = category_id(&state, "Elektronik").await.to_string();
-    let first = equipment_by_code(&state, "ELK-001")
+    let app = test_app().await;
+    let cat_id = category_id(&app, "Elektronik").await.to_string();
+    let first = equipment_by_code(&app, "ELK-001")
         .await
         .expect("ELK-001 ada");
-    let second = equipment_by_code(&state, "ELK-002")
+    let second = equipment_by_code(&app, "ELK-002")
         .await
         .expect("ELK-002 ada");
-    let mut c = TestClient::new(state.clone());
+    let mut c = TestClient::new(app.clone());
     c.must_login("admin@example.com", "password").await;
 
     let resp = c
@@ -633,16 +780,16 @@ async fn test_update_ke_kode_milik_peralatan_lain_ditolak() {
         resp.body
             .contains("Kode peralatan sudah digunakan, gunakan kode lain.")
     );
-    assert!(equipment_by_code(&state, "ELK-002").await.is_some());
+    assert!(equipment_by_code(&app, "ELK-002").await.is_some());
 }
 
 #[tokio::test]
 async fn test_update_dengan_kategori_tidak_valid_ditolak() {
-    let state = test_state().await;
-    let eq = equipment_by_code(&state, "ELK-001")
+    let app = test_app().await;
+    let eq = equipment_by_code(&app, "ELK-001")
         .await
         .expect("ELK-001 ada");
-    let mut c = TestClient::new(state);
+    let mut c = TestClient::new(app);
     c.must_login("admin@example.com", "password").await;
 
     let resp = c
@@ -664,9 +811,9 @@ async fn test_update_dengan_kategori_tidak_valid_ditolak() {
 
 #[tokio::test]
 async fn test_admin_tanpa_token_csrf_ditolak() {
-    let state = test_state().await;
-    let cat_id = category_id(&state, "Elektronik").await.to_string();
-    let mut c = TestClient::new(state.clone());
+    let app = test_app().await;
+    let cat_id = category_id(&app, "Elektronik").await.to_string();
+    let mut c = TestClient::new(app.clone());
     c.must_login("admin@example.com", "password").await;
 
     let resp = c
@@ -681,15 +828,15 @@ async fn test_admin_tanpa_token_csrf_ditolak() {
         )
         .await;
     assert_eq!(resp.status.as_u16(), 419);
-    assert_eq!(count_equipment(&state, "ELK-777").await, 0);
+    assert_eq!(count_equipment(&app, "ELK-777").await, 0);
 }
 
 // ---- REST API ----
 
 #[tokio::test]
 async fn test_api_menolak_pengguna_belum_login_dengan_401() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
 
     let resp = c.send(Method::GET, "/api/equipment", None).await;
     assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
@@ -699,8 +846,8 @@ async fn test_api_menolak_pengguna_belum_login_dengan_401() {
 
 #[tokio::test]
 async fn test_api_mengembalikan_json_untuk_pengguna_login() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
     c.must_login("viewer@example.com", "password").await;
 
     let resp = c.get("/api/equipment").await;
@@ -732,8 +879,8 @@ async fn test_api_mengembalikan_json_untuk_pengguna_login() {
 
 #[tokio::test]
 async fn test_api_dapat_mencari_berdasarkan_kode_atau_nama() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
     c.must_login("viewer@example.com", "password").await;
 
     let cases = [
@@ -752,8 +899,8 @@ async fn test_api_dapat_mencari_berdasarkan_kode_atau_nama() {
         if want_count == 0 {
             assert!(
                 resp.body.contains("\"data\":[]"),
-                "{query}: {resp:?}",
-                resp = resp.body
+                "{query}: {body}",
+                body = resp.body
             );
         }
     }
@@ -765,9 +912,9 @@ async fn test_api_dapat_mencari_berdasarkan_kode_atau_nama() {
 
 #[tokio::test]
 async fn test_api_dapat_memfilter_kategori_dan_status() {
-    let state = test_state().await;
-    let elektronik = category_id(&state, "Elektronik").await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let elektronik = category_id(&app, "Elektronik").await;
+    let mut c = TestClient::new(app);
     c.must_login("viewer@example.com", "password").await;
 
     let resp = c
@@ -808,19 +955,18 @@ async fn test_api_dapat_memfilter_kategori_dan_status() {
 
 #[tokio::test]
 async fn test_api_membagi_hasil_ke_dalam_halaman() {
-    let state = test_state().await;
+    let app = test_app().await;
 
     // Kosongkan data seed lalu isi 10 peralatan berurutan.
     sqlx::query("DELETE FROM equipment")
-        .execute(&state.db.pool)
+        .execute(&app.db.pool)
         .await
         .unwrap();
-    let cat_id = category_id(&state, "Elektronik").await;
+    let cat_id = category_id(&app, "Elektronik").await;
     for i in 1..=10 {
         let code = format!("EQP-{i:03}");
-        state
-            .db
-            .create_equipment(&crate::models::EquipmentInput {
+        app.equipment_repo
+            .create(&EquipmentInput {
                 code,
                 name: format!("Peralatan {i}"),
                 category_id: cat_id,
@@ -830,7 +976,7 @@ async fn test_api_membagi_hasil_ke_dalam_halaman() {
             .expect("buat equipment");
     }
 
-    let mut c = TestClient::new(state);
+    let mut c = TestClient::new(app);
     c.must_login("viewer@example.com", "password").await;
 
     let resp = c.get("/api/equipment").await;
@@ -865,8 +1011,8 @@ async fn test_api_membagi_hasil_ke_dalam_halaman() {
 
 #[tokio::test]
 async fn test_api_menolak_parameter_filter_tidak_valid() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
     c.must_login("viewer@example.com", "password").await;
 
     let cases = [
@@ -901,8 +1047,8 @@ async fn test_api_menolak_parameter_filter_tidak_valid() {
 
 #[tokio::test]
 async fn test_api_halaman_di_luar_jangkauan_mengembalikan_data_kosong() {
-    let state = test_state().await;
-    let mut c = TestClient::new(state);
+    let app = test_app().await;
+    let mut c = TestClient::new(app);
     c.must_login("viewer@example.com", "password").await;
 
     let resp = c.get("/api/equipment?page=99").await;
@@ -920,13 +1066,12 @@ async fn test_api_halaman_di_luar_jangkauan_mengembalikan_data_kosong() {
 
 #[test]
 fn test_helper_peran_dan_status() {
-    use crate::models::User;
     let admin = User {
         id: 1,
         name: "Admin".into(),
         email: "admin@example.com".into(),
         role: "admin".into(),
-        password: String::new(),
+        password_hash: String::new(),
     };
     let viewer = User {
         role: "viewer".into(),
@@ -934,10 +1079,10 @@ fn test_helper_peran_dan_status() {
     };
     assert!(admin.is_admin());
     assert!(!viewer.is_admin());
-    assert!(crate::validate::is_valid_email("admin@example.com"));
-    assert!(!crate::validate::is_valid_email("bukan-email"));
-    assert_eq!(crate::auth::initial("admin"), "A");
-    assert_eq!(crate::auth::initial("  "), "?");
+    assert!(crate::domain::email::is_valid_email("admin@example.com"));
+    assert!(!crate::domain::email::is_valid_email("bukan-email"));
+    assert_eq!(crate::delivery::http::view::initial("admin"), "A");
+    assert_eq!(crate::delivery::http::view::initial("  "), "?");
     let _ = ApiEquipment {
         id: 1,
         code: "X".into(),
@@ -947,4 +1092,216 @@ fn test_helper_peran_dan_status() {
         status: "aktif".into(),
     };
     let _ = EquipmentFilter::default();
+}
+
+// ---- Logging terstruktur ----
+
+#[tokio::test]
+async fn test_log_akses_request_json_dengan_trace_id() {
+    let app = test_app().await;
+    let mut c = TestClient::new(app.clone());
+
+    let resp = c
+        .send_with_headers(
+            Method::GET,
+            "/login",
+            None,
+            &[(
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            )],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        resp.request_id.as_deref(),
+        Some("4bf92f3577b34da6a3ce929d0e0e4736"),
+        "X-Request-ID harus memakai trace id dari traceparent"
+    );
+
+    let entries = app.logs.entries();
+    let access = find_log(&entries, |e| {
+        e["event_action"] == "http.request" && e["http_request_path"] == "/login"
+    })
+    .unwrap_or_else(|| panic!("baris log akses http.request untuk /login tidak ditemukan"));
+
+    let checks = [
+        ("severity", json!("INFO")),
+        ("level", json!("info")),
+        ("logger", json!("http")),
+        ("message", json!("http request completed")),
+        ("service", json!("katalog-peralatan")),
+        ("service_version", json!(VERSION)),
+        ("environment", json!("test")),
+        ("trace_id", json!("4bf92f3577b34da6a3ce929d0e0e4736")),
+        ("span_id", json!("00f067aa0ba902b7")),
+        ("event_action", json!("http.request")),
+        ("event_outcome", json!("success")),
+        ("http_request_method", json!("GET")),
+        ("http_request_path", json!("/login")),
+        ("http_response_status", json!(200)),
+    ];
+    for (key, want) in checks {
+        assert_eq!(access[key], want, "field {key} tidak sesuai");
+    }
+    for key in [
+        "timestamp",
+        "http_response_latency_ms",
+        "http_response_bytes",
+        "client_ip",
+        "user_agent",
+    ] {
+        assert!(
+            access.get(key).is_some(),
+            "field {key} tidak ada pada log akses"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_log_tidak_memuat_password_atau_token_sesi() {
+    let app = test_app().await;
+    let mut c = TestClient::new(app.clone());
+
+    const SECRET: &str = "sangat-rahasia-123";
+    let failed = c.login("admin@example.com", SECRET).await;
+    assert_eq!(failed.status, StatusCode::UNPROCESSABLE_ENTITY);
+    c.must_login("admin@example.com", "password").await;
+
+    let raw = app.logs.string();
+    assert!(
+        !raw.contains(SECRET),
+        "password yang dicoba saat login tidak boleh tercatat di log"
+    );
+    for value in c.cookies.values() {
+        assert!(
+            !value.is_empty() && !raw.contains(value),
+            "nilai cookie sesi tidak boleh tercatat di log"
+        );
+    }
+
+    let entries = app.logs.entries();
+    for entry in &entries {
+        for forbidden in ["password", "cookie", "csrf_token", "_token", "session_id"] {
+            assert!(
+                entry.get(forbidden).is_none(),
+                "log tidak boleh memuat field {forbidden}"
+            );
+        }
+    }
+
+    let login_failed = find_log(&entries, |e| {
+        e["event_action"] == "auth.login" && e["event_outcome"] == "failure"
+    })
+    .expect("log auth.login gagal tidak ditemukan");
+    assert_eq!(login_failed["severity"], "WARNING");
+    assert_eq!(login_failed["level"], "warn");
+    assert_eq!(login_failed["reason"], "invalid_credentials");
+
+    let login_ok = find_log(&entries, |e| {
+        e["event_action"] == "auth.login" && e["event_outcome"] == "success"
+    })
+    .expect("log auth.login berhasil tidak ditemukan");
+    assert_eq!(login_ok["severity"], "INFO");
+    assert_eq!(login_ok["email"], "admin@example.com");
+    assert_eq!(login_ok["user_role"], "admin");
+    assert!(login_ok.get("user_id").is_some());
+    assert!(
+        login_ok["trace_id"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "log login berhasil harus membawa trace_id request"
+    );
+}
+
+#[tokio::test]
+async fn test_log_keamanan_saat_viewer_ditolak() {
+    let app = test_app().await;
+    let mut c = TestClient::new(app.clone());
+    c.must_login("viewer@example.com", "password").await;
+
+    let resp = c.submit_form("/equipment", "/equipment", &[]).await;
+    assert_eq!(resp.status, StatusCode::FORBIDDEN);
+
+    let entries = app.logs.entries();
+    let denied = find_log(&entries, |e| e["event_action"] == "security.access_denied")
+        .expect("log security.access_denied tidak ditemukan");
+    let checks = [
+        ("severity", json!("WARNING")),
+        ("level", json!("warn")),
+        ("logger", json!("security")),
+        ("event_outcome", json!("denied")),
+        ("reason", json!("admin_role_required")),
+        ("user_role", json!("viewer")),
+        ("http_request_method", json!("POST")),
+        ("http_request_path", json!("/equipment")),
+    ];
+    for (key, want) in checks {
+        assert_eq!(denied[key], want, "field {key} tidak sesuai");
+    }
+    assert!(
+        denied.get("user_id").is_some(),
+        "log access_denied harus memuat user_id"
+    );
+
+    let access = find_log(&entries, |e| {
+        e["event_action"] == "http.request"
+            && e["http_request_path"] == "/equipment"
+            && e["http_response_status"] == json!(403)
+    })
+    .expect("log akses 403 untuk /equipment tidak ditemukan");
+    assert_eq!(access["severity"], "WARNING");
+    assert_eq!(access["event_outcome"], "failure");
+    assert_eq!(access["user_role"], "viewer");
+}
+
+#[tokio::test]
+async fn test_log_permintaan_api_tanpa_login() {
+    let app = test_app().await;
+    let mut c = TestClient::new(app.clone());
+
+    let resp = c
+        .send_with_headers(
+            Method::GET,
+            "/api/equipment",
+            None,
+            &[
+                ("Accept", "application/json"),
+                (
+                    "X-Cloud-Trace-Context",
+                    "105445aa7843bc8bf206b120001000/1;o=1",
+                ),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        resp.request_id.as_deref(),
+        Some("105445aa7843bc8bf206b120001000"),
+        "X-Request-ID harus memakai trace id dari X-Cloud-Trace-Context"
+    );
+
+    let entries = app.logs.entries();
+    let denied = find_log(&entries, |e| {
+        e["event_action"] == "security.unauthenticated"
+    })
+    .expect("log security.unauthenticated tidak ditemukan");
+    let checks = [
+        ("severity", json!("WARNING")),
+        ("event_outcome", json!("denied")),
+        ("reason", json!("unauthenticated")),
+        ("trace_id", json!("105445aa7843bc8bf206b120001000")),
+        ("span_id", json!("0000000000000001")),
+    ];
+    for (key, want) in checks {
+        assert_eq!(denied[key], want, "field {key} tidak sesuai");
+    }
+
+    let access = find_log(&entries, |e| {
+        e["event_action"] == "http.request" && e["http_request_path"] == "/api/equipment"
+    })
+    .expect("log akses 401 tidak ditemukan");
+    assert_eq!(access["http_response_status"], json!(401));
+    assert_eq!(access["severity"], "WARNING");
 }

@@ -1,37 +1,10 @@
 use serde::Serialize;
-use sqlx::FromRow;
-
-pub const ROLE_ADMIN: &str = "admin";
-pub const ROLE_VIEWER: &str = "viewer";
 
 pub const STATUS_AKTIF: &str = "aktif";
 pub const STATUS_NONAKTIF: &str = "nonaktif";
 
-/// Pengguna aplikasi dengan salah satu peran: admin atau viewer.
-#[derive(Debug, Clone, FromRow)]
-pub struct User {
-    pub id: i64,
-    pub name: String,
-    pub email: String,
-    pub role: String,
-    pub password: String,
-}
-
-impl User {
-    pub fn is_admin(&self) -> bool {
-        self.role == ROLE_ADMIN
-    }
-}
-
-/// Kategori peralatan (Elektronik, Furnitur, dst.).
-#[derive(Debug, Clone, FromRow, Serialize)]
-pub struct Category {
-    pub id: i64,
-    pub name: String,
-}
-
 /// Satu baris data peralatan (beserta nama kategorinya).
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone)]
 pub struct Equipment {
     pub id: i64,
     pub code: String,
@@ -39,6 +12,12 @@ pub struct Equipment {
     pub category_id: i64,
     pub category_name: String,
     pub status: String,
+}
+
+impl Equipment {
+    pub fn is_active(&self) -> bool {
+        self.status == STATUS_AKTIF
+    }
 }
 
 /// Data peralatan yang sudah tervalidasi dan siap disimpan.
@@ -61,7 +40,7 @@ pub struct EquipmentFilter {
 }
 
 /// Satu item peralatan pada respons JSON.
-#[derive(Debug, Clone, FromRow, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ApiEquipment {
     pub id: i64,
     pub code: String,
@@ -90,13 +69,11 @@ pub struct Summary {
     pub nonaktif: i64,
 }
 
-/// Sesi login yang disimpan di tabel sessions.
-#[derive(Debug, Clone, FromRow)]
-pub struct Session {
-    pub id: String,
-    pub user_id: Option<i64>,
-    pub csrf_token: String,
-    pub flash_success: Option<String>,
-    pub intended_url: Option<String>,
-    pub expires_at: String,
+/// Hasil query daftar peralatan: item halaman saat ini, metadata pagination,
+/// dan ringkasan seluruh hasil filter.
+#[derive(Debug, Clone, Serialize)]
+pub struct EquipmentPage {
+    pub items: Vec<ApiEquipment>,
+    pub meta: PaginationMeta,
+    pub summary: Summary,
 }

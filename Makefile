@@ -1,4 +1,4 @@
-.PHONY: build run test migrate seed fresh fmt
+.PHONY: build run test migrate seed fresh fmt check
 
 build:
 	cargo build --release
@@ -20,3 +20,6 @@ fresh:
 
 fmt:
 	cargo fmt
+
+check:
+	cargo check --all-targets

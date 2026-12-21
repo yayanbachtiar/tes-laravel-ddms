@@ -1,101 +1,273 @@
-mod api;
-mod auth;
-mod config;
-mod db;
-mod models;
-mod templates;
-mod validate;
-mod web;
+//! Entry point aplikasi Katalog Peralatan Kantor versi Rust.
+//!
+//! File ini hanya berisi komposisi dependensi (composition root): membaca
+//! konfigurasi, menyiapkan logger, database, repository, usecase, dan server
+//! HTTP, lalu menjalankan server sampai menerima sinyal berhenti.
 
-#[cfg(test)]
-mod tests;
-
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
-use axum::extract::{Request, State};
-use axum::http::HeaderValue;
-use axum::http::header::SET_COOKIE;
-use axum::middleware::{self, Next};
-use axum::response::Response;
-use axum::routing::{get, post};
-use minijinja::Environment;
+use serde_json::json;
 
-use crate::auth::{SessionContext, cookie_header, cookie_value, expiry_string, new_token};
-use crate::config::{Config, load_config};
-use crate::db::Db;
-use crate::models::Session;
+use katalog_peralatan::config::{Config, VERSION, load_config};
+use katalog_peralatan::delivery::http::Server;
+use katalog_peralatan::domain::repository::UserRepository;
+use katalog_peralatan::infrastructure::logging::{Format, Level, LogConfig, Logger, fields};
+use katalog_peralatan::infrastructure::persistence::category_repository::SqlCategoryRepository;
+use katalog_peralatan::infrastructure::persistence::db::Db;
+use katalog_peralatan::infrastructure::persistence::equipment_repository::SqlEquipmentRepository;
+use katalog_peralatan::infrastructure::persistence::seeder::Seeder;
+use katalog_peralatan::infrastructure::persistence::session_repository::SqlSessionRepository;
+use katalog_peralatan::infrastructure::persistence::user_repository::SqlUserRepository;
+use katalog_peralatan::infrastructure::security::BcryptHasher;
+use katalog_peralatan::usecase::auth::AuthService;
+use katalog_peralatan::usecase::equipment::EquipmentService;
+use katalog_peralatan::usecase::ports::PasswordHasher;
+use katalog_peralatan::usecase::session::SessionService;
 
-/// State yang dibagi ke seluruh handler: konfigurasi, database, dan template.
-#[derive(Clone)]
-pub struct AppState {
-    pub cfg: Arc<Config>,
-    pub db: Db,
-    pub env: Arc<Environment<'static>>,
+#[tokio::main]
+async fn main() {
+    let flag = std::env::args()
+        .skip(1)
+        .find(|arg| arg.starts_with('-'))
+        .unwrap_or_default();
+
+    let cfg = load_config();
+    let log = Logger::stdout(LogConfig {
+        service: "katalog-peralatan".to_string(),
+        version: VERSION.to_string(),
+        environment: cfg.env.clone(),
+        gcp_project: cfg.gcp_project.clone(),
+        level: Level::parse(&cfg.log_level),
+        format: Format::parse(&cfg.log_format),
+    });
+
+    if let Err(err) = run(cfg, log.clone(), &flag).await {
+        log.named("server").error(
+            "application stopped with error",
+            fields([
+                ("error_type", json!("fatal")),
+                ("error_message", json!(err)),
+            ]),
+        );
+        std::process::exit(1);
+    }
 }
 
-pub fn build_router(state: AppState) -> Router {
-    Router::new()
-        .route("/", get(|| async { auth::redirect("/equipment") }))
-        .route("/login", get(web::login_form).post(web::login_submit))
-        .route("/logout", post(web::logout))
-        .route(
-            "/equipment",
-            get(web::equipment_index).post(web::equipment_store),
-        )
-        .route("/equipment/create", get(web::equipment_create))
-        .route(
-            "/equipment/{id}",
-            post(web::equipment_update_or_delete)
-                .put(web::equipment_update_direct)
-                .delete(web::equipment_destroy_direct),
-        )
-        .route("/equipment/{id}/edit", get(web::equipment_edit))
-        .route("/api/equipment", get(api::api_equipment_index))
-        .layer(middleware::from_fn_with_state(state.clone(), load_session))
-        .with_state(state)
+async fn run(cfg: Config, log: Logger, flag: &str) -> Result<(), String> {
+    let db_log = log.named("database");
+    let db = match Db::connect(&cfg).await {
+        Ok(db) => db,
+        Err(err) => {
+            db_log.error(
+                "failed to connect to database",
+                fields([
+                    ("error_type", json!("db_error")),
+                    ("error_message", json!(err.0)),
+                    ("db_driver", json!(cfg.db_driver)),
+                ]),
+            );
+            return Err(err.0);
+        }
+    };
+
+    let hasher: Arc<dyn PasswordHasher> = Arc::new(BcryptHasher::new(cfg.bcrypt_cost));
+    let seeder = Seeder::new(db.clone(), hasher.clone(), db_log.clone());
+
+    match flag {
+        "-fresh" | "--fresh" => {
+            if let Err(err) = db.drop_all().await {
+                db_log.error(
+                    "database reset failed",
+                    fields([
+                        ("event_action", json!("database.refreshed")),
+                        ("event_outcome", json!("failure")),
+                        ("error_type", json!("db_error")),
+                        ("error_message", json!(err.0)),
+                    ]),
+                );
+                return Err(err.0);
+            }
+            run_migrate(&db, &db_log).await?;
+            run_seed(&seeder, &db_log).await?;
+            db_log.info(
+                "database refreshed",
+                fields([
+                    ("event_action", json!("database.refreshed")),
+                    ("event_outcome", json!("success")),
+                    ("db_driver", json!(db.kind_str())),
+                ]),
+            );
+            return Ok(());
+        }
+        "-migrate" | "--migrate" => return run_migrate(&db, &db_log).await,
+        "-seed" | "--seed" => {
+            run_migrate(&db, &db_log).await?;
+            return run_seed(&seeder, &db_log).await;
+        }
+        _ => {}
+    }
+
+    // Mode server: migrasi otomatis, lalu seed hanya bila database masih kosong.
+    run_migrate(&db, &db_log).await?;
+
+    let user_repo = Arc::new(SqlUserRepository::new(db.clone()));
+    let user_count = match user_repo.count().await {
+        Ok(count) => count,
+        Err(err) => {
+            db_log.error(
+                "failed to count users",
+                fields([
+                    ("error_type", json!("db_error")),
+                    ("error_message", json!(err.0)),
+                ]),
+            );
+            return Err(err.0);
+        }
+    };
+    if user_count == 0 {
+        run_seed(&seeder, &db_log).await?;
+    }
+
+    let category_repo = Arc::new(SqlCategoryRepository::new(db.clone()));
+    let equipment_repo = Arc::new(SqlEquipmentRepository::new(db.clone()));
+    let session_repo = Arc::new(SqlSessionRepository::new(db.clone()));
+
+    let session_svc = Arc::new(SessionService::new(
+        session_repo,
+        cfg.session_lifetime_secs,
+        cfg.remember_lifetime_secs,
+    ));
+    let auth_svc = Arc::new(AuthService::new(user_repo, session_svc.clone(), hasher));
+    let equipment_svc = Arc::new(EquipmentService::new(equipment_repo, category_repo));
+
+    let server_log = log.named("server");
+    let server = Server::new(
+        cfg.clone(),
+        auth_svc,
+        session_svc,
+        equipment_svc,
+        log.clone(),
+    )
+    .map_err(|err| {
+        server_log.error(
+            "failed to load templates",
+            fields([
+                ("error_type", json!("template_error")),
+                ("error_message", json!(err)),
+            ]),
+        );
+        err
+    })?;
+
+    let addr = cfg.addr.clone();
+    let listen_url = format!("http://{}", display_addr(&addr));
+    let listener = tokio::net::TcpListener::bind(bind_addr(&addr))
+        .await
+        .map_err(|err| {
+            server_log.error(
+                "failed to bind address",
+                fields([
+                    ("error_type", json!("server_error")),
+                    ("error_message", json!(err.to_string())),
+                    ("http_listen_addr", json!(listen_url)),
+                ]),
+            );
+            format!("gagal bind {addr}: {err}")
+        })?;
+
+    server_log.info(
+        "server started",
+        fields([
+            ("event_action", json!("server.started")),
+            ("event_outcome", json!("success")),
+            ("http_listen_addr", json!(listen_url)),
+            ("db_driver", json!(db.kind_str())),
+            ("log_level", json!(Level::parse(&cfg.log_level).as_str())),
+            (
+                "log_format",
+                json!(match Format::parse(&cfg.log_format) {
+                    Format::Json => "json",
+                    Format::Text => "text",
+                }),
+            ),
+        ]),
+    );
+
+    let serve_result = axum::serve(
+        listener,
+        server
+            .router()
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await;
+    if let Err(err) = serve_result {
+        server_log.error(
+            "server stopped unexpectedly",
+            fields([
+                ("error_type", json!("server_error")),
+                ("error_message", json!(err.to_string())),
+            ]),
+        );
+        return Err(err.to_string());
+    }
+
+    server_log.info(
+        "server stopped",
+        fields([
+            ("event_action", json!("server.stopped")),
+            ("event_outcome", json!("success")),
+        ]),
+    );
+    Ok(())
 }
 
-/// Middleware yang memuat sesi dari cookie (atau membuat sesi tamu untuk
-/// halaman web) lalu menaruhnya di request extensions.
-async fn load_session(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
-    let is_api = req.uri().path().starts_with("/api/");
-    let mut ctx: Option<SessionContext> = None;
-
-    if let Some(id) = cookie_value(req.headers(), &state.cfg.cookie_name) {
-        if let Ok(Some((session, user))) = state.db.session_with_user(&id).await {
-            ctx = Some(SessionContext { session, user });
+async fn run_migrate(db: &Db, db_log: &Logger) -> Result<(), String> {
+    match db.migrate().await {
+        Ok(()) => {
+            db_log.info(
+                "database migrated",
+                fields([
+                    ("event_action", json!("database.migrated")),
+                    ("event_outcome", json!("success")),
+                    ("db_driver", json!(db.kind_str())),
+                ]),
+            );
+            Ok(())
+        }
+        Err(err) => {
+            db_log.error(
+                "database migration failed",
+                fields([
+                    ("event_action", json!("database.migrated")),
+                    ("event_outcome", json!("failure")),
+                    ("error_type", json!("db_error")),
+                    ("error_message", json!(err.0)),
+                    ("db_driver", json!(db.kind_str())),
+                ]),
+            );
+            Err(err.0)
         }
     }
+}
 
-    let mut new_cookie: Option<String> = None;
-    if ctx.is_none() && !is_api {
-        let session = Session {
-            id: new_token(),
-            user_id: None,
-            csrf_token: new_token(),
-            flash_success: None,
-            intended_url: None,
-            expires_at: expiry_string(&state.cfg, false),
-        };
-        if state.db.create_session(&session).await.is_ok() {
-            new_cookie = Some(session.id.clone());
-            ctx = Some(SessionContext {
-                session,
-                user: None,
-            });
+async fn run_seed(seeder: &Seeder, db_log: &Logger) -> Result<(), String> {
+    match seeder.seed().await {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            db_log.error(
+                "database seeding failed",
+                fields([
+                    ("event_action", json!("database.seeded")),
+                    ("event_outcome", json!("failure")),
+                    ("error_type", json!("db_error")),
+                    ("error_message", json!(err.0)),
+                ]),
+            );
+            Err(err.0)
         }
     }
-
-    req.extensions_mut().insert(ctx);
-    let mut res = next.run(req).await;
-    if let Some(id) = new_cookie {
-        let cookie = cookie_header(&state.cfg.cookie_name, &id, None);
-        if let Ok(value) = HeaderValue::from_str(&cookie) {
-            res.headers_mut().append(SET_COOKIE, value);
-        }
-    }
-    res
 }
 
 fn display_addr(addr: &str) -> String {
@@ -116,107 +288,26 @@ fn bind_addr(addr: &str) -> String {
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-}
-
-#[tokio::main]
-async fn main() {
-    let flag = std::env::args()
-        .skip(1)
-        .find(|arg| arg.starts_with('-'))
-        .unwrap_or_default();
-
-    let cfg = load_config();
-
-    let db = match Db::connect(&cfg).await {
-        Ok(db) => db,
-        Err(err) => {
-            eprintln!("database: {err}");
-            std::process::exit(1);
-        }
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
     };
 
-    match flag.as_str() {
-        "-fresh" | "--fresh" => {
-            let result = async {
-                db.drop_all().await?;
-                db.migrate().await?;
-                db.seed(cfg.bcrypt_cost).await
-            }
-            .await;
-            if let Err(err) = result {
-                eprintln!("fresh gagal: {err}");
-                std::process::exit(1);
-            }
-            println!("Database di-fresh: tabel dibuat ulang dan data awal di-seed.");
-            return;
-        }
-        "-migrate" | "--migrate" => {
-            if let Err(err) = db.migrate().await {
-                eprintln!("migrasi gagal: {err}");
-                std::process::exit(1);
-            }
-            println!("Migrasi selesai.");
-            return;
-        }
-        "-seed" | "--seed" => {
-            let result = async {
-                db.migrate().await?;
-                db.seed(cfg.bcrypt_cost).await
-            }
-            .await;
-            if let Err(err) = result {
-                eprintln!("seed gagal: {err}");
-                std::process::exit(1);
-            }
-            println!("Seeder selesai.");
-            return;
-        }
-        _ => {}
-    }
-
-    if let Err(err) = db.migrate().await {
-        eprintln!("migrasi gagal: {err}");
-        std::process::exit(1);
-    }
-    let users = db.count_users().await.unwrap_or(0);
-    if users == 0 {
-        if let Err(err) = db.seed(cfg.bcrypt_cost).await {
-            eprintln!("seed gagal: {err}");
-            std::process::exit(1);
-        }
-        println!(
-            "Database kosong terdeteksi: data awal (kategori, akun uji, peralatan) telah di-seed."
-        );
-    }
-
-    let addr = cfg.addr.clone();
-    let app_name = cfg.app_name.clone();
-    let driver = cfg.db_driver.clone();
-
-    let state = AppState {
-        cfg: Arc::new(cfg),
-        db,
-        env: Arc::new(templates::build_env()),
-    };
-    let router = build_router(state);
-
-    let listener = match tokio::net::TcpListener::bind(bind_addr(&addr)).await {
-        Ok(listener) => listener,
-        Err(err) => {
-            eprintln!("gagal bind {addr}: {err}");
-            std::process::exit(1);
-        }
-    };
-    println!(
-        "{app_name} berjalan di http://{} (database: {driver})",
-        display_addr(&addr)
-    );
-
-    if let Err(err) = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    #[cfg(unix)]
     {
-        eprintln!("server: {err}");
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = ctrl_c => {},
+                    _ = term.recv() => {},
+                }
+            }
+            Err(_) => ctrl_c.await,
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        ctrl_c.await;
     }
 }

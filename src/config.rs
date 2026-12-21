@@ -2,10 +2,14 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 
+/// Versi aplikasi yang ikut dicatat pada setiap baris log.
+pub const VERSION: &str = "1.0.0";
+
 /// Konfigurasi aplikasi yang dibaca dari environment variable (dan file .env).
 #[derive(Debug, Clone)]
 pub struct Config {
     pub app_name: String,
+    pub env: String, // APP_ENV, mis. development | staging | production
     pub addr: String,
     pub db_driver: String, // "mysql" atau "sqlite"
     pub db_host: String,
@@ -17,6 +21,9 @@ pub struct Config {
     pub remember_lifetime_secs: i64,
     pub cookie_name: String,
     pub bcrypt_cost: u32,
+    pub log_level: String,           // debug | info | warn | error
+    pub log_format: String,          // json | text
+    pub gcp_project: Option<String>, // GOOGLE_CLOUD_PROJECT (opsional)
 }
 
 fn read_dotenv(path: &str) -> HashMap<String, String> {
@@ -92,8 +99,16 @@ pub fn load_config() -> Config {
         .filter(|n| (4..=31).contains(n))
         .unwrap_or(12);
 
+    let gcp_project = env_or(&dotenv, "GOOGLE_CLOUD_PROJECT", "");
+    let gcp_project = if gcp_project.is_empty() {
+        None
+    } else {
+        Some(gcp_project)
+    };
+
     Config {
         app_name: env_or(&dotenv, "APP_NAME", "Katalog Peralatan Kantor"),
+        env: env_or(&dotenv, "APP_ENV", "development"),
         addr,
         db_driver: driver,
         db_host: env_or(&dotenv, "DB_HOST", "127.0.0.1"),
@@ -105,6 +120,9 @@ pub fn load_config() -> Config {
         remember_lifetime_secs: 30 * 24 * 3600,
         cookie_name: env_or(&dotenv, "SESSION_COOKIE", "katalog_session"),
         bcrypt_cost: cost,
+        log_level: env_or(&dotenv, "LOG_LEVEL", "info"),
+        log_format: env_or(&dotenv, "LOG_FORMAT", "json"),
+        gcp_project,
     }
 }
 
@@ -113,6 +131,7 @@ impl Config {
     pub fn for_tests() -> Self {
         Config {
             app_name: "Katalog Peralatan Kantor (Test)".to_string(),
+            env: "test".to_string(),
             addr: ":0".to_string(),
             db_driver: "sqlite".to_string(),
             db_host: "127.0.0.1".to_string(),
@@ -124,6 +143,9 @@ impl Config {
             remember_lifetime_secs: 24 * 3600,
             cookie_name: "katalog_session".to_string(),
             bcrypt_cost: 4,
+            log_level: "debug".to_string(),
+            log_format: "json".to_string(),
+            gcp_project: None,
         }
     }
 }
