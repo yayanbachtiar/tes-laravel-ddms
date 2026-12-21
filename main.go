@@ -81,7 +81,7 @@ func main() {
 		_ = server.Shutdown(ctx)
 	}()
 
-	log.Printf("%s berjalan di http://localhost%s (database: %s)", cfg.AppName, normalizeAddr(cfg.Addr), cfg.DBDriver)
+	log.Printf("%s berjalan di http://%s (database: %s)", cfg.AppName, normalizeAddr(cfg.Addr), cfg.DBDriver)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server: %v", err)
 	}
