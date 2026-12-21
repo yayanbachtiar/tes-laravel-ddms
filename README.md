@@ -38,39 +38,51 @@ satu baris ke stdout yang siap dikonsumsi Google Cloud Logging (Log Explorer),
 ELK, maupun Grafana Loki — detail skema log dan contoh query ada di README
 masing-masing branch.
 
-## Benchmark: Go vs Rust
+## Benchmark: PHP vs Go vs Rust
 
-Kedua port (Go dan Rust) diuji dengan skenario HTTP end-to-end yang sama:
-request melewati router → middleware → handler → repository → SQLite in-memory,
-dikirim berurutan tanpa beban jaringan.
+Ketiga versi (Laravel di branch `main`, Go di branch `golang`, Rust di branch
+`rust`) diuji dengan lima skenario HTTP end-to-end yang sama: request melewati
+router → middleware → handler → template/JSON → SQLite in-memory, dikirim
+berurutan tanpa beban jaringan. Framework sudah dalam keadaan boot (in-process),
+jadi yang diukur adalah overhead penanganan request.
 
-![Hasil benchmark Go vs Rust](docs/benchmark.png)
+![Hasil benchmark PHP vs Go vs Rust](docs/benchmark.png)
 
-| Skenario | Go mean (µs) | Rust mean (µs) | Go req/s | Rust req/s | Go allocs/op |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `GET /login` | 46,8 | 90,0 | 21.353 | 11.110 | 124 |
-| `GET /equipment` (admin) | 112,7 | 147,6 | 8.871 | 6.773 | 297 |
-| `GET /api/equipment` | 115,2 | 134,9 | 8.677 | 7.412 | 261 |
-| `GET /api/equipment?search=laptop&status=aktif` | 103,2 | 147,9 | 9.690 | 6.762 | 213 |
-| `POST /equipment` (admin) | 66,2 | 215,2 | 15.111 | 4.647 | 229 |
+| Skenario | PHP mean (µs) | Go mean (µs) | Rust mean (µs) | PHP req/s | Go req/s | Rust req/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GET /login` | 966,3 | 36,5 | 92,7 | 1.035 | 27.412 | 10.787 |
+| `GET /equipment` (admin) | 2.321,9 | 92,3 | 162,7 | 431 | 10.829 | 6.146 |
+| `GET /api/equipment` | 2.760,3 | 87,8 | 133,2 | 362 | 11.396 | 7.508 |
+| `GET /api/equipment?search=laptop&status=aktif` | 3.736,5 | 94,5 | 167,0 | 268 | 10.582 | 5.988 |
+| `POST /equipment` (admin) | 5.102,6 | 71,9 | 235,2 | 196 | 13.900 | 4.252 |
 
-- **Lingkungan:** Apple M1 (arm64), Go 1.26.5 (`testing.B`, `-benchtime=1s`),
-  Rust 1.99 (profil `release`, 2.000 iterasi per skenario; 500 untuk `POST /equipment`).
-- **Lokasi benchmark:** Go `internal/delivery/http/bench_test.go` di branch
-  `golang`; Rust `benches/benchmark.rs` di branch `rust`.
+- **Lingkungan:** Apple M1 (arm64); PHP 8.6.0 + Laravel 13.47 (2000 iterasi
+  per skenario, 500 untuk `POST /equipment`); Go 1.26.5 (`testing.B`,
+  `-benchtime=1s`); Rust 1.99 (profil `release`, 2000 iterasi per skenario,
+  500 untuk `POST /equipment`). Semua memakai SQLite in-memory dan sesi
+  database. Angka adalah median dari 3 run.
+- **Lokasi benchmark:** Laravel `benchmarks/benchmark.php` (branch `main`),
+  Go `internal/delivery/http/bench_test.go` (branch `golang`), Rust
+  `benches/benchmark.rs` (branch `rust`).
 - **Cara menjalankan ulang:**
 
   ```bash
+  # branch main (Laravel)
+  php benchmarks/benchmark.php
   # branch golang
   go test -run '^$' -bench=. -benchmem ./internal/delivery/http/
   # branch rust
   cargo bench --bench benchmark
   ```
 
-- **Catatan:** angka di atas hasil pengukuran lokal di dalam proses (tanpa
-  server HTTP dan jaringan sungguhan), jadi bisa berbeda tergantung mesin,
-  versi compiler, dan kondisi beban. Benchmark ini membandingkan overhead
-  relatif kedua implementasi pada skenario yang identik, bukan angka produksi.
+- **Catatan:** pengukuran dilakukan di dalam proses (tanpa server HTTP dan
+  jaringan sungguhan). Untuk Laravel, ini setara Laravel Octane (framework
+  sudah boot); deployment PHP-FPM klasik masih menambah waktu boot framework
+  di setiap request sehingga selisihnya dengan Go/Rust akan lebih besar.
+  Angka dapat berbeda tergantung mesin, versi compiler, dan kondisi beban
+  (variasi antar-run sekitar 10–25%); fokus benchmark ini membandingkan
+  overhead relatif ketiga implementasi pada skenario yang identik, bukan
+  angka produksi.
 
 ## Fitur
 
@@ -293,6 +305,18 @@ Tes pendukung lain: CRUD admin, validasi input kosong, update ke kode milik
 peralatan lain ditolak, redirect login, API menolak tanpa login (401), API
 mengembalikan JSON untuk pengguna login, serta login/logout.
 
+### Benchmark
+
+```bash
+php benchmarks/benchmark.php
+# atau
+make bench
+```
+
+Menjalankan benchmark HTTP in-process untuk lima skenario utama (SQLite
+in-memory, sesi database). Hasil dan perbandingannya dengan versi Go dan Rust
+ada di bagian "Benchmark: PHP vs Go vs Rust" di atas.
+
 ## Struktur Proyek (bagian penting)
 
 ```
@@ -329,6 +353,8 @@ resources/views/
 
 routes/web.php                            # route web + endpoint /api/equipment
 tests/Feature/                            # tes otomatis (PHPUnit)
+benchmarks/benchmark.php                  # benchmark HTTP in-process (SQLite in-memory)
+docs/benchmark.png                        # screenshot hasil benchmark PHP vs Go vs Rust
 ```
 
 ## Catatan

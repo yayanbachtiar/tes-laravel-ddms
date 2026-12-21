@@ -45,7 +45,7 @@ define check_vendor
 		exit 1; }
 endef
 
-.PHONY: help setup env install key db-create migrate seed fresh serve dev test \
+.PHONY: help setup env install key db-create migrate seed fresh serve dev test bench \
         tinker routes format lint cache-clear logs db-shell \
         docker-build docker-setup docker-up docker-down docker-reset docker-logs \
         docker-test docker-migrate docker-seed docker-fresh docker-artisan docker-db
@@ -131,6 +131,11 @@ test: ## Jalankan test suite PHPUnit (SQLite in-memory)
 	$(check_php)
 	$(check_vendor)
 	$(ARTISAN) test $(if $(FILTER),--filter=$(FILTER),)
+
+bench: ## Jalankan benchmark HTTP in-process (SQLite in-memory)
+	$(check_php)
+	$(check_vendor)
+	$(PHP) benchmarks/benchmark.php
 
 tinker: ## Buka Laravel Tinker
 	$(check_php)
