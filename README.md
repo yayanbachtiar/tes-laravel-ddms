@@ -5,7 +5,7 @@ dibuat untuk tes seleksi programmer Laravel. Aplikasi ini menyediakan login
 dengan dua peran (admin dan viewer), pengelolaan data peralatan (CRUD), serta
 endpoint REST API JSON yang dipakai halaman daftar untuk memuat data.
 
-## Versi Lain: Go dan Rust
+## Versi Lain: Laravel for Go & Laravel for Rust (Beta)
 
 Selain versi Laravel di branch `main`, repository ini juga punya port aplikasi
 yang sama (fitur, alur, validasi, REST API, dan tampilan identik) dalam **Go**
@@ -14,8 +14,15 @@ dan **Rust**, masing-masing di branch terpisah:
 | Versi | Branch | Teknologi | Dokumentasi |
 | --- | --- | --- | --- |
 | Laravel (utama) | `main` | PHP 8.3+, Laravel 13, Blade, MySQL/SQLite | README ini |
-| Go | `golang` | Go 1.24+, `net/http`, `html/template`, MySQL/SQLite | [README branch `golang`](https://github.com/yayanbachtiar/tes-laravel-ddms/blob/golang/README.md) |
-| Rust | `rust` | Rust edition 2024, axum 0.8, sqlx, minijinja, MySQL/SQLite | [README branch `rust`](https://github.com/yayanbachtiar/tes-laravel-ddms/blob/rust/README.md) |
+| Go (Laravel for Go) | `golang` | Go 1.24+, `net/http`, `html/template`, MySQL/SQLite | [README branch `golang`](https://github.com/yayanbachtiar/tes-laravel-ddms/blob/golang/README.md) |
+| Rust (Laravel for Rust) | `rust` | Rust edition 2024, axum 0.8, sqlx, minijinja, MySQL/SQLite | [README branch `rust`](https://github.com/yayanbachtiar/tes-laravel-ddms/blob/rust/README.md) |
+
+> **Catatan beta:** [Laravel for Go](https://laravel.com/go/docs/installation)
+> dan [Laravel for Rust](https://laravel.com/rust) adalah framework resmi
+> Laravel untuk Go dan Rust yang saat ini masih berstatus **beta** — API dan
+> konfigurasinya dapat berubah sebelum rilis 1.0. Port di branch `golang` dan
+> `rust` mengikuti konteks tersebut dengan stack native masing-masing (Go
+> `net/http` + `html/template`; Rust axum + tokio + sqlx + minijinja).
 
 Untuk mencoba versi Go atau Rust:
 
