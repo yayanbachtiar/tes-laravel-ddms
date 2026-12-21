@@ -1,80 +1,68 @@
-# Katalog Peralatan Kantor
+# Katalog Peralatan Kantor — Versi Rust
 
-Aplikasi katalog peralatan kantor berbasis **Laravel** dan **MySQL/MariaDB**,
-dibuat untuk tes seleksi programmer Laravel. Aplikasi ini menyediakan login
-dengan dua peran (admin dan viewer), pengelolaan data peralatan (CRUD), serta
-endpoint REST API JSON yang dipakai halaman daftar untuk memuat data.
+Versi **Rust** dari aplikasi katalog peralatan kantor (aplikasi tes seleksi
+programmer Laravel) dengan fitur, alur, dan tampilan yang sama. Kode Laravel
+berada di branch `main`; versi Go berada di branch `golang`.
 
-## Fitur
+Aplikasi ini menyediakan login dengan dua peran (admin dan viewer),
+pengelolaan data peralatan (CRUD), serta endpoint REST API JSON yang dipakai
+halaman daftar untuk memuat data.
 
-| Ketentuan tes | Implementasi |
+## Fitur (paritas dengan versi Laravel)
+
+| Ketentuan tes | Implementasi di versi Rust |
 | --- | --- |
 | Login dua peran | Admin dapat menambah, melihat, mengubah, menghapus; viewer hanya melihat |
-| Otorisasi di backend | `EquipmentPolicy` + `Gate::authorize()` di setiap aksi controller, bukan hanya menyembunyikan tombol |
+| Otorisasi di backend | Pemeriksaan peran (`SessionContext::is_admin`) di setiap handler tulis; viewer selalu mendapat HTTP 403 sebelum CSRF dan validasi berjalan |
 | Data peralatan | Kode unik, nama, kategori, status aktif/nonaktif |
-| Kategori dari seeder | `CategorySeeder` (Elektronik, Furnitur, Alat Tulis, Peralatan Dapur Kantor) |
-| Halaman daftar, form tambah, form ubah | Blade + Tailwind CSS (CDN), responsif untuk desktop dan ponsel |
-| Validasi backend | `EquipmentRequest` (Form Request); kode duplikat ditolak; update tanpa mengganti kode tetap berhasil (`Rule::unique()->ignore()`) |
+| Kategori dari seeder | 4 kategori: Elektronik, Furnitur, Alat Tulis, Peralatan Dapur Kantor |
+| Halaman daftar, form tambah, form ubah | Template HTML (`minijinja`, di-embed ke binary) + Tailwind CSS (CDN), responsif desktop & ponsel |
+| Validasi backend | `validate_equipment` — kode wajib & unik (duplikat ditolak), update tanpa mengganti kode tetap berhasil |
 | REST API JSON | `GET /api/equipment`, hanya untuk pengguna terautentikasi; tanpa login ditolak HTTP 401 |
-| Daftar memuat data via API | Halaman daftar mengambil data dengan `fetch()` (AJAX) ke endpoint API di atas |
-| Pencarian, filter, pagination | Pencarian kode/nama, filter kategori & status, pagination 8 baris per halaman — semuanya via AJAX tanpa reload halaman |
-| Pengalaman pengguna | Pesan validasi, pesan sukses, tampilan data kosong, pesan gagal memuat + tombol coba lagi, konfirmasi sebelum menghapus |
+| Daftar memuat data via API | Halaman daftar mengambil data dengan `fetch()` (AJAX) ke endpoint API |
+| Pencarian, filter, pagination | Pencarian kode/nama, filter kategori & status, pagination 8 baris per halaman — semuanya via AJAX tanpa reload |
+| Pengalaman pengguna | Pesan validasi, pesan sukses (flash), tampilan data kosong, pesan gagal memuat + tombol coba lagi, konfirmasi sebelum menghapus, menu dummy dengan toast "belum tersedia" |
 
 Fitur yang sengaja **tidak** dibuat sesuai ketentuan: registrasi, lupa
 password, integrasi API eksternal, dan modul tambahan.
 
 ## Teknologi
 
-- PHP 8.3 atau lebih baru (dikembangkan dan diuji dengan PHP 8.4)
-- Laravel 13
-- MySQL 8 / MariaDB 10.4+ (database utama)
-- Blade + Tailwind CSS via CDN (tidak perlu build npm)
-- PHPUnit (tes otomatis, memakai SQLite in-memory)
+- **Rust** (edition 2024; dikembangkan dan diuji dengan Rust 1.99)
+- **axum 0.8** + **tokio** untuk HTTP server
+- **sqlx 0.8** dengan driver `Any` (satu jalur kode untuk **MySQL/MariaDB** dan **SQLite**; tanpa kompilasi C)
+- **minijinja 2** untuk template HTML yang di-embed ke binary — tidak perlu build frontend, Tailwind CSS dimuat dari CDN
+- Sesi login disimpan di tabel `sessions` (cookie `katalog_session`, HttpOnly, SameSite=Lax), token CSRF per sesi, password di-hash dengan bcrypt
+- Tes otomatis `cargo test` memakai SQLite in-memory
 
 ## Prasyarat
 
-Pastikan sudah terpasang di komputer Anda:
+1. **Rust toolchain** (disarankan lewat [rustup](https://rustup.rs)) — cek dengan `cargo --version`.
+2. **MySQL** atau **MariaDB** yang berjalan di lokal beserta akses untuk membuat database (atau gunakan mode SQLite tanpa server database).
 
-1. **PHP >= 8.3** beserta ekstensi umum Laravel (`pdo_mysql`, `mbstring`,
-   `xml`, `curl`, `zip`, `bcmath`, `intl`). Cek dengan `php -v`.
-2. **Composer** versi 2. Cek dengan `composer --version`.
-3. **MySQL** atau **MariaDB** yang berjalan di lokal (misalnya lewat
-   XAMPP/Laragon/Docker/instalasi native), beserta akses untuk membuat
-   database.
+## Instalasi & Menjalankan
 
-## Instalasi
-
-### 1. Clone repository dan masuk ke folder proyek
+### 1. Masuk ke branch `rust`
 
 ```bash
-git clone https://github.com/yayanbachtiar/tes-laravel-ddms.git tes-laravel-ddms
+git clone https://github.com/yayanbachtiar/tes-laravel-ddms.git
 cd tes-laravel-ddms
+git checkout rust
 ```
 
-### 2. Install dependensi PHP
-
-```bash
-composer install
-```
-
-### 3. Salin file konfigurasi environment
-
-```bash
-cp .env.example .env
-php artisan key:generate
-```
-
-Di Windows (PowerShell/CMD) gunakan `copy .env.example .env`.
-
-### 4. Siapkan database MySQL/MariaDB
-
-Buat database kosong, contoh lewat MySQL client:
+### 2. Siapkan database MySQL
 
 ```sql
 CREATE DATABASE katalog_peralatan;
 ```
 
-Lalu sesuaikan nilai berikut di file `.env` dengan konfigurasi database Anda:
+### 3. Siapkan konfigurasi environment
+
+```bash
+cp .env.example .env
+```
+
+Sesuaikan nilai berikut di `.env` bila perlu:
 
 ```dotenv
 DB_CONNECTION=mysql
@@ -85,43 +73,42 @@ DB_USERNAME=root
 DB_PASSWORD=
 ```
 
-Isi `DB_PASSWORD` bila user database Anda memakai password.
+File `.env` dibaca otomatis saat aplikasi start (variabel environment yang
+sudah di-set tetap diutamakan).
 
-### 5. Jalankan migration dan seeder
-
-```bash
-php artisan migrate --seed
-```
-
-Perintah ini membuat tabel (`users`, `categories`, `equipment`, dan tabel
-bawaan Laravel) lalu mengisi:
-
-- 4 kategori peralatan,
-- akun uji admin dan viewer,
-- 8 data peralatan contoh.
-
-Untuk mengulang dari awal (menghapus semua data lalu seed ulang):
+### 4. Jalankan aplikasi
 
 ```bash
-php artisan migrate:fresh --seed
+cargo run
 ```
 
-### 6. Jalankan aplikasi
+Build pertama akan mengunduh dan mengompilasi dependensi (perlu koneksi
+internet). Setelah itu aplikasi otomatis:
+
+- menjalankan migrasi (membuat tabel `users`, `categories`, `equipment`, `sessions` bila belum ada), lalu
+- mengisi data awal **hanya jika database masih kosong**: 4 kategori, 2 akun uji, dan 8 peralatan contoh.
+
+Buka <http://localhost:8000>. Anda akan diarahkan ke halaman login, lalu ke
+daftar peralatan setelah masuk.
+
+Perintah lain yang tersedia:
 
 ```bash
-php artisan serve
+cargo run -- -migrate   # hanya menjalankan migrasi
+cargo run -- -seed      # menjalankan seeder (update-or-create, aman diulang)
+cargo run -- -fresh     # hapus semua tabel, migrasi ulang, lalu seed
 ```
 
-Buka <http://localhost:8000> di browser. Anda akan diarahkan ke halaman
-login, lalu ke daftar peralatan setelah masuk.
+Atau lewat Makefile: `make run`, `make test`, `make build`, `make fresh`.
 
-> Tidak ada langkah build frontend: tampilan memakai Tailwind CSS dari CDN,
-> jadi `npm install` tidak diperlukan. Koneksi internet diperlukan agar
-> file CSS dari CDN termuat.
+### Mode SQLite (opsional, tanpa MySQL)
+
+```dotenv
+DB_CONNECTION=sqlite
+DB_DATABASE=katalog.sqlite
+```
 
 ## Akun Uji
-
-Akun berikut dibuat oleh seeder khusus untuk keperluan penilaian:
 
 | Peran | Email | Password | Hak akses |
 | --- | --- | --- | --- |
@@ -130,15 +117,13 @@ Akun berikut dibuat oleh seeder khusus untuk keperluan penilaian:
 
 ## Mencoba REST API
 
-Endpoint daftar peralatan:
-
 ```http
 GET /api/equipment
 Accept: application/json
 ```
 
-- Autentikasi memakai **session login web** yang sama (cookie session).
-- Request **tanpa login** ditolak dengan **HTTP 401** dan body JSON
+- Autentikasi memakai **cookie sesi login web** yang sama (login dulu lewat `/login`).
+- Request **tanpa login** ditolak **HTTP 401** dengan body JSON
   `{"message":"Unauthenticated."}`.
 - Query string opsional:
   - `search` — cari pada kode atau nama (contoh: `?search=laptop`)
@@ -146,8 +131,9 @@ Accept: application/json
   - `status` — filter status: `aktif` atau `nonaktif`
   - `page` — halaman (default `1`)
   - `per_page` — jumlah per halaman (default `8`, maks `50`)
-- Request dengan session login (admin maupun viewer) mengembalikan JSON
-  berisi `data`, `meta` (pagination), dan `summary` (ringkasan hasil filter):
+- Parameter tidak valid (mis. `status=rusak`, `category_id=999`, `per_page=100`)
+  ditolak **HTTP 422** dengan `{"message": "...", "errors": {...}}`.
+- Respons berisi `data`, `meta` (pagination), dan `summary` (ringkasan hasil filter):
 
 ```json
 {
@@ -177,97 +163,74 @@ Accept: application/json
 }
 ```
 
-Cara mencobanya:
+Cara mencoba:
 
-1. **Lewat browser** — login dulu di <http://localhost:8000/login>, lalu buka
-   <http://localhost:8000/api/equipment> di tab yang sama. JSON akan tampil
-   karena cookie session ikut terkirim.
+1. **Lewat browser** — login di <http://localhost:8000/login>, lalu buka
+   <http://localhost:8000/api/equipment> di tab yang sama.
 2. **Tanpa login (membuktikan 401):**
 
    ```bash
    curl -i -H "Accept: application/json" http://localhost:8000/api/equipment
    ```
 
-3. **Dengan cookie session lewat curl** — ambil cookie dari browser setelah
-   login (DevTools → Application → Cookies), lalu ganti nama cookie sesuai
-   yang terlihat di browser (default: `katalog-peralatan-kantor-session`,
-   berasal dari `APP_NAME`):
+3. **Dengan cookie sesi lewat curl:**
 
    ```bash
-   curl -H "Accept: application/json" \
-        -b "katalog-peralatan-kantor-session=<nilai-cookie-session>" \
-        http://localhost:8000/api/equipment
+   # ambil token CSRF dari halaman login
+   curl -s -c cookie.txt http://localhost:8000/login | grep -o 'name="_token" value="[^"]*"'
+   # login (ganti <TOKEN> dengan hasil perintah di atas)
+   curl -s -b cookie.txt -c cookie.txt -X POST http://localhost:8000/login \
+        -d "_token=<TOKEN>&email=admin@example.com&password=password"
+   # panggil API dengan cookie sesi
+   curl -s -b cookie.txt -H "Accept: application/json" http://localhost:8000/api/equipment
    ```
-
-Halaman daftar peralatan (`/equipment`) memuat datanya melalui request HTTP
-`fetch()` ke endpoint ini, lengkap dengan status memuat, data kosong, dan
-gagal memuat.
 
 ## Menjalankan Tes Otomatis
 
 ```bash
-php artisan test
+cargo test
 ```
 
-Tes memakai SQLite in-memory (diatur di `phpunit.xml`), jadi tidak
-mengganggu database MySQL Anda dan tidak butuh konfigurasi tambahan.
+Tes memakai SQLite in-memory, jadi tidak mengganggu database MySQL Anda.
 
-Tiga tes wajib sesuai ketentuan ada di `tests/Feature/EquipmentTest.php`:
+Tiga tes wajib sesuai ketentuan ada di `src/tests.rs`:
 
-1. `test_viewer_tidak_dapat_mengubah_data_melalui_backend` — viewer ditolak
-   (HTTP 403) saat mencoba menambah, membuka form tambah/ubah, mengubah, dan
-   menghapus data lewat request langsung ke backend.
-2. `test_penambahan_dengan_kode_duplikat_ditolak` — menambah peralatan
-   dengan kode yang sudah dipakai ditolak validasi.
-3. `test_perubahan_tanpa_mengganti_kode_berhasil_disimpan` — mengubah data
-   tanpa mengganti kode berhasil tersimpan.
+1. `test_viewer_tidak_dapat_mengubah_data_melalui_backend` — viewer ditolak (HTTP 403) saat mencoba menambah, membuka form tambah/ubah, mengubah, dan menghapus data lewat request langsung ke backend.
+2. `test_penambahan_dengan_kode_duplikat_ditolak` — menambah peralatan dengan kode yang sudah dipakai ditolak validasi.
+3. `test_perubahan_tanpa_mengganti_kode_berhasil_disimpan` — mengubah data tanpa mengganti kode berhasil tersimpan.
 
-Tes pendukung lain: CRUD admin, validasi input kosong, update ke kode milik
-peralatan lain ditolak, redirect login, API menolak tanpa login (401), API
-mengembalikan JSON untuk pengguna login, serta login/logout.
+Tes pendukung lain: data seed, login/logout, password salah, CSRF, CRUD admin,
+validasi input kosong, update ke kode milik peralatan lain, update ke kategori
+tidak valid, redirect login, API menolak tanpa login (401), API mengembalikan
+JSON untuk pengguna login, pencarian, filter kategori/status/kombinasi,
+pagination, parameter filter tidak valid (422), dan halaman di luar jangkauan.
 
-## Struktur Proyek (bagian penting)
+## Struktur Proyek
 
 ```
-app/
-├── Http/
-│   ├── Controllers/
-│   │   ├── Auth/LoginController.php      # login & logout
-│   │   ├── EquipmentController.php       # CRUD peralatan (web)
-│   │   └── Api/EquipmentController.php   # endpoint JSON daftar peralatan
-│   ├── Middleware/
-│   │   └── EnsureApiAuthenticated.php    # API tanpa login -> HTTP 401
-│   └── Requests/
-│       └── EquipmentRequest.php          # validasi backend (kode unik, dll.)
-├── Models/
-│   ├── Category.php                      # hasMany Equipment
-│   ├── Equipment.php                     # belongsTo Category
-│   └── User.php                          # peran admin/viewer
-└── Policies/
-    └── EquipmentPolicy.php               # otorisasi backend per peran
-
-database/
-├── migrations/                           # users(+role), categories, equipment
-├── factories/                            # factory untuk tes
-└── seeders/                              # kategori, akun uji, peralatan contoh
-
-resources/views/
-├── layouts/app.blade.php                 # layout utama + header + flash message
-├── auth/login.blade.php                  # halaman login
-└── equipment/
-    ├── index.blade.php                   # daftar (fetch ke API)
-    ├── create.blade.php                  # form tambah
-    ├── edit.blade.php                    # form ubah
-    └── _form.blade.php                   # partial form bersama
-
-routes/web.php                            # route web + endpoint /api/equipment
-tests/Feature/                            # tes otomatis (PHPUnit)
+src/
+├── main.rs            # entry point, flag -migrate/-seed/-fresh, router, middleware sesi
+├── config.rs          # konfigurasi dari environment + pembaca .env
+├── db.rs              # koneksi DB (sqlx Any), migrasi, seeder, seluruh query (Db)
+├── models.rs          # struct User, Category, Equipment, Session, dll.
+├── auth.rs            # sesi, cookie, CSRF, bcrypt, helper response
+├── validate.rs        # aturan validasi form peralatan
+├── web.rs             # handler halaman web (login, daftar, tambah, ubah, hapus)
+├── api.rs             # handler GET /api/equipment
+├── templates.rs       # memuat template minijinja yang di-embed
+└── tests.rs           # tes otomatis (tower oneshot + SQLite in-memory)
+templates/
+├── layout.html             # layout utama + sidebar + bottom nav + flash
+├── login.html              # halaman login
+├── equipment_index.html    # daftar peralatan (fetch ke API + filter + modal hapus)
+├── equipment_create.html   # halaman tambah
+├── equipment_edit.html     # halaman ubah
+└── equipment_form.html     # partial form bersama
 ```
 
 ## Catatan
 
 - File `.env` tidak ikut ter-commit; gunakan `.env.example` sebagai acuan.
-- Password akun uji di atas hanya untuk penilaian lokal, bukan untuk
-  produksi.
-- Aplikasi cukup dijalankan di komputer lokal dengan `php artisan serve`;
-  tidak memerlukan hosting.
+- Password akun uji hanya untuk penilaian lokal, bukan untuk produksi.
+- Aplikasi cukup dijalankan lokal dengan `cargo run`.
+- Form HTML memakai field `_method=PUT` / `_method=DELETE` (seperti `@method` Laravel); route `PUT /equipment/{id}` dan `DELETE /equipment/{id}` juga tersedia langsung.
