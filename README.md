@@ -5,6 +5,32 @@ dibuat untuk tes seleksi programmer Laravel. Aplikasi ini menyediakan login
 dengan dua peran (admin dan viewer), pengelolaan data peralatan (CRUD), serta
 endpoint REST API JSON yang dipakai halaman daftar untuk memuat data.
 
+## Versi Lain: Go dan Rust
+
+Selain versi Laravel di branch `main`, repository ini juga punya port aplikasi
+yang sama (fitur, alur, validasi, REST API, dan tampilan identik) dalam **Go**
+dan **Rust**, masing-masing di branch terpisah:
+
+| Versi | Branch | Teknologi | Dokumentasi |
+| --- | --- | --- | --- |
+| Laravel (utama) | `main` | PHP 8.3+, Laravel 13, Blade, MySQL/SQLite | README ini |
+| Go | `golang` | Go 1.24+, `net/http`, `html/template`, MySQL/SQLite | [README branch `golang`](https://github.com/yayanbachtiar/tes-laravel-ddms/blob/golang/README.md) |
+| Rust | `rust` | Rust edition 2024, axum 0.8, sqlx, minijinja, MySQL/SQLite | [README branch `rust`](https://github.com/yayanbachtiar/tes-laravel-ddms/blob/rust/README.md) |
+
+Untuk mencoba versi Go atau Rust:
+
+```bash
+git checkout golang   # versi Go
+# atau
+git checkout rust     # versi Rust
+```
+
+Kedua versi tersebut memakai arsitektur berlapis ala clean architecture
+(domain → usecase → infrastructure → delivery) dan logging terstruktur JSON
+satu baris ke stdout yang siap dikonsumsi Google Cloud Logging (Log Explorer),
+ELK, maupun Grafana Loki — detail skema log dan contoh query ada di README
+masing-masing branch.
+
 ## Fitur
 
 | Ketentuan tes | Implementasi |
