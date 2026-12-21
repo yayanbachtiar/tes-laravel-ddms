@@ -1,8 +1,15 @@
-# Katalog Peralatan Kantor — Versi Rust
+# Katalog Peralatan Kantor — Versi Rust (Laravel for Rust)
 
 Versi **Rust** dari aplikasi katalog peralatan kantor (aplikasi tes seleksi
 programmer Laravel) dengan fitur, alur, dan tampilan yang sama. Kode Laravel
 berada di branch `main`; versi Go berada di branch `golang`.
+
+> **Catatan beta:** [Laravel for Rust](https://laravel.com/rust) adalah
+> framework resmi Laravel untuk Rust yang saat ini masih berstatus **beta** —
+> API dan konfigurasinya dapat berubah sebelum rilis 1.0. Branch `rust` ini
+> adalah port fitur aplikasi Laravel ke Rust dengan stack native (axum +
+> tokio + sqlx + minijinja), mengikuti konteks Laravel for Rust tanpa
+> bergantung pada framework yang masih beta tersebut.
 
 Aplikasi ini menyediakan login dengan dua peran (admin dan viewer),
 pengelolaan data peralatan (CRUD), endpoint REST API JSON yang dipakai halaman
