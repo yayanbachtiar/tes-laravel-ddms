@@ -22,3 +22,7 @@ uuid = { version = "1", features = ["v4"] }
 http-body-util = "0.1.5"
 serde_urlencoded = "0.7.1"
 tower = { version = "0.5", features = ["util"] }
+
+[[bench]]
+name = "benchmark"
+harness = false

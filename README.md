@@ -421,9 +421,43 @@ Tes logging:
   `auth.login`, `security.access_denied`, dan `security.unauthenticated`
   tercatat dengan level yang benar.
 
+## Benchmark
+
+Benchmark HTTP end-to-end ada di `benches/benchmark.rs` (target `[[bench]]`
+dengan `harness = false` di `Cargo.toml`). Request dikirim lewat router axum
+memakai `tower::ServiceExt::oneshot` (router → middleware → handler →
+repository → SQLite in-memory), berurutan, tanpa jaringan.
+
+```bash
+cargo bench --bench benchmark
+# atau
+make bench
+```
+
+Hasil pada Apple M1 (arm64), Rust 1.99, profil `release` (2.000 iterasi per
+skenario, 500 untuk `POST /equipment`):
+
+| Skenario | mean (µs) | p50 (µs) | p95 (µs) | req/s |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /login` | 90,0 | 84,5 | 122,3 | 11.110 |
+| `GET /equipment` (admin) | 147,6 | 139,5 | 197,7 | 6.773 |
+| `GET /api/equipment` | 134,9 | 126,9 | 179,4 | 7.412 |
+| `GET /api/equipment?search=laptop&status=aktif` | 147,9 | 143,8 | 177,7 | 6.762 |
+| `POST /equipment` (admin) | 215,2 | 206,4 | 264,9 | 4.647 |
+
+Perbandingan dengan versi Go untuk skenario yang sama:
+
+![Hasil benchmark Go vs Rust](docs/benchmark.png)
+
+> Angka dapat berbeda tergantung mesin dan kondisi beban.
+
 ## Struktur Proyek
 
 ```
+benches/
+└── benchmark.rs                   # benchmark HTTP end-to-end (release)
+docs/
+└── benchmark.png                  # screenshot hasil benchmark Go vs Rust
 src/
 ├── main.rs                        # composition root: flag, config, logger, wiring, server
 ├── lib.rs                         # deklarasi modul crate

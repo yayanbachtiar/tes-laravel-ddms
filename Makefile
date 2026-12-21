@@ -1,4 +1,4 @@
-.PHONY: build run test migrate seed fresh fmt check
+.PHONY: build run test bench migrate seed fresh fmt check
 
 build:
 	cargo build --release
@@ -8,6 +8,9 @@ run:
 
 test:
 	cargo test
+
+bench:
+	cargo bench --bench benchmark
 
 migrate:
 	cargo run -- -migrate
