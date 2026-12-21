@@ -417,6 +417,35 @@ Tes logging:
   pernah tercatat; event `auth.login`, `security.access_denied`, dan
   `security.unauthenticated` tercatat dengan level yang benar.
 
+## Benchmark
+
+Benchmark HTTP end-to-end ada di `internal/delivery/http/bench_test.go`
+(paket `testing.B`). Request dipanggil langsung ke `http.Handler` aplikasi
+(router → middleware → handler → repository → SQLite in-memory), berurutan,
+tanpa jaringan, sehingga yang diukur adalah overhead aplikasi.
+
+```bash
+go test -run '^$' -bench=. -benchmem ./internal/delivery/http/
+# atau
+make bench
+```
+
+Hasil pada Apple M1 (arm64), Go 1.26.5, `-benchtime=1s`:
+
+| Skenario | ns/op | µs/op | req/s | B/op | allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BenchmarkLoginPage` (`GET /login`) | 46.833 | 46,8 | 21.353 | 44.626 | 124 |
+| `BenchmarkEquipmentIndex` (`GET /equipment`, admin) | 112.729 | 112,7 | 8.871 | 270.545 | 297 |
+| `BenchmarkAPIList` (`GET /api/equipment`) | 115.249 | 115,2 | 8.677 | 19.046 | 261 |
+| `BenchmarkAPISearchFilter` (`GET /api/equipment?search=laptop&status=aktif`) | 103.204 | 103,2 | 9.690 | 17.285 | 213 |
+| `BenchmarkAPICreate` (`POST /equipment`, admin) | 66.176 | 66,2 | 15.111 | 18.023 | 229 |
+
+Perbandingan dengan versi Rust untuk skenario yang sama:
+
+![Hasil benchmark Go vs Rust](docs/benchmark.png)
+
+> Angka dapat berbeda tergantung mesin dan kondisi beban.
+
 ## Struktur Proyek
 
 ```
@@ -463,7 +492,10 @@ internal/
         ├── equipment_handler.go   # daftar, form, simpan, ubah, hapus
         ├── api_handler.go         # GET /api/equipment
         ├── app_test.go            # tes integrasi + tes logging
+        ├── bench_test.go          # benchmark HTTP (testing.B)
         └── templates/             # layout, login, daftar, form (di-embed)
+docs/
+└── benchmark.png                # screenshot hasil benchmark Go vs Rust
 ```
 
 ## Catatan

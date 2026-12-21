@@ -1,4 +1,4 @@
-.PHONY: build run test migrate seed fresh fmt vet tidy
+.PHONY: build run test bench migrate seed fresh fmt vet tidy
 
 build:
 	go build -o katalog-peralatan ./cmd/server
@@ -8,6 +8,9 @@ run:
 
 test:
 	go test ./... -v
+
+bench:
+	go test -run '^$$' -bench=. -benchmem ./internal/delivery/http/
 
 migrate:
 	go run ./cmd/server -migrate
